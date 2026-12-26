@@ -1,6 +1,9 @@
+use crate::files::{reveal_in_explorer as reveal_path_in_explorer, search_files_sync};
 use crate::indexer::{spawn_background_index, AppEntry, AppState};
+use crate::system_actions::{execute_system_action, BUILTIN_ACTIONS};
 use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher;
+use std::collections::HashSet;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
@@ -12,12 +15,26 @@ fn is_word_boundary_prefix(text_lower: &str, query_lower: &str) -> bool {
         .any(|word| !word.is_empty() && word.starts_with(query_lower))
 }
 
-fn score_entry(matcher: &SkimMatcherV2, entry: &AppEntry, query: &str, query_lower: &str) -> Option<i64> {
-    let name_lower = entry.name.to_lowercase();
+fn usage_boost(count: u32) -> i64 {
+    if count == 0 {
+        0
+    } else {
+        ((f64::from(count)).ln_1p() * 140.0) as i64
+    }
+}
 
-    let mut best_score = matcher.fuzzy_match(&entry.name, query);
+fn score_text_match(
+    matcher: &SkimMatcherV2,
+    name: &str,
+    subtitle: &str,
+    query: &str,
+    query_lower: &str,
+) -> Option<i64> {
+    let name_lower = name.to_lowercase();
 
-    if let Some(sub_score) = matcher.fuzzy_match(&entry.subtitle, query) {
+    let mut best_score = matcher.fuzzy_match(name, query);
+
+    if let Some(sub_score) = matcher.fuzzy_match(subtitle, query) {
         let weighted = sub_score / 2;
         best_score = Some(best_score.map_or(weighted, |s| s.max(weighted)));
     }
@@ -32,9 +49,32 @@ fn score_entry(matcher: &SkimMatcherV2, entry: &AppEntry, query: &str, query_low
         score += 200;
     }
 
-    score -= (entry.name.len() as i64).min(60);
+    score -= (name.len() as i64).min(60);
 
     Some(score)
+}
+
+fn score_builtin_action(
+    matcher: &SkimMatcherV2,
+    name: &str,
+    subtitle: &str,
+    keywords: &[&str],
+    query: &str,
+    query_lower: &str,
+) -> Option<i64> {
+    let mut best = score_text_match(matcher, name, subtitle, query, query_lower);
+
+    for kw in keywords {
+        if *kw == query_lower {
+            best = Some(best.map_or(650, |s| s.max(650)));
+        } else if kw.starts_with(query_lower) {
+            best = Some(best.map_or(320, |s| s.max(320)));
+        } else if kw.contains(query_lower) {
+            best = Some(best.map_or(160, |s| s.max(160)));
+        }
+    }
+
+    best
 }
 
 fn url_encode(input: &str) -> String {
@@ -112,64 +152,118 @@ fn hide_main_window(app: &AppHandle) {
     }
 }
 
+fn strip_file_prefix(trimmed: &str) -> Option<&str> {
+    let lower = trimmed.to_lowercase();
+    if lower == "f" || lower == "file" {
+        return Some("");
+    }
+    if lower.starts_with("file ") {
+        return Some(trimmed[5..].trim());
+    }
+    if lower.starts_with("f ") {
+        return Some(trimmed[2..].trim());
+    }
+    None
+}
+
+fn strip_clipboard_prefix(trimmed: &str) -> Option<&str> {
+    let lower = trimmed.to_lowercase();
+    if lower == "cb" {
+        return Some("");
+    }
+    if lower.starts_with("cb ") {
+        return Some(trimmed[3..].trim());
+    }
+    None
+}
+
 #[tauri::command]
-pub fn search_apps(query: String, state: State<'_, AppState>) -> Vec<AppEntry> {
-    let trimmed = query.trim();
+pub async fn search_apps(query: String, state: State<'_, AppState>) -> Result<Vec<AppEntry>, String> {
+    let trimmed = query.trim().to_string();
 
     // `> <command>` prefix: run in Windows Terminal / PowerShell.
     if let Some(rest) = trimmed.strip_prefix('>') {
         let command = rest.trim();
         if command.is_empty() {
-            return vec![AppEntry {
+            return Ok(vec![AppEntry {
                 id: "command:placeholder".to_string(),
                 name: "Run in Windows Terminal / PowerShell...".to_string(),
                 subtitle: "Type a shell command after '>'".to_string(),
                 launch_target: String::new(),
                 entry_type: "command".to_string(),
                 icon_base64: None,
-            }];
+            }]);
         }
-        return vec![AppEntry {
+        return Ok(vec![AppEntry {
             id: format!("command:{command}"),
             name: format!("Run in Windows Terminal / PowerShell: {command}"),
             subtitle: "Press Enter to execute command".to_string(),
             launch_target: command.to_string(),
             entry_type: "command".to_string(),
             icon_base64: None,
-        }];
+        }]);
     }
 
     // `? <query>` prefix: direct Google web search.
     if let Some(rest) = trimmed.strip_prefix('?') {
         let web_query = rest.trim();
         if web_query.is_empty() {
-            return vec![AppEntry {
+            return Ok(vec![AppEntry {
                 id: "web:placeholder".to_string(),
                 name: "Search Google...".to_string(),
                 subtitle: "Type your search query after '?'".to_string(),
                 launch_target: String::new(),
                 entry_type: "web".to_string(),
                 icon_base64: None,
-            }];
+            }]);
         }
-        return vec![make_web_search_entry(web_query)];
+        return Ok(vec![make_web_search_entry(web_query)]);
     }
 
-    let apps_guard = match state.apps.read() {
-        Ok(guard) => guard,
-        Err(_) => return Vec::new(),
-    };
+    // `cb` / `cb <filter>` prefix: clipboard history.
+    if let Some(filter) = strip_clipboard_prefix(&trimmed) {
+        return Ok(state.clipboard.search(filter, MAX_RESULTS));
+    }
+
+    // `f <query>` / `file <query>` prefix: quick file search (run off main thread).
+    if let Some(file_query) = strip_file_prefix(&trimmed) {
+        let q = file_query.to_string();
+        return tauri::async_runtime::spawn_blocking(move || search_files_sync(&q))
+            .await
+            .map_err(|err| format!("File search task failed: {err}"));
+    }
+
+    let apps_snapshot = state
+        .apps
+        .read()
+        .map(|guard| guard.clone())
+        .unwrap_or_default();
 
     if trimmed.is_empty() {
-        return apps_guard.iter().take(MAX_RESULTS).cloned().collect();
+        let mut indexed: Vec<(u32, usize, AppEntry)> = apps_snapshot
+            .into_iter()
+            .enumerate()
+            .map(|(orig_idx, entry)| {
+                let count = state.usage.get_count(&entry.launch_target);
+                (count, orig_idx, entry)
+            })
+            .collect();
+
+        indexed.sort_by(|(ca, ia, _), (cb, ib, _)| cb.cmp(ca).then_with(|| ia.cmp(ib)));
+
+        return Ok(indexed
+            .into_iter()
+            .take(MAX_RESULTS)
+            .map(|(_, _, entry)| entry)
+            .collect());
     }
 
     let query_lower = trimmed.to_lowercase();
-    let mut results: Vec<AppEntry> = Vec::new();
+    let mut fixed_top: Vec<AppEntry> = Vec::new();
 
     // Instant inline calculator.
-    if let Some(formatted) = try_evaluate_math(trimmed) {
-        results.push(AppEntry {
+    if let Some(formatted) = try_evaluate_math(&trimmed) {
+        fixed_top.push(AppEntry {
             id: "calculator:result".to_string(),
             name: format!("= {formatted}"),
             subtitle: "Press Enter to copy result to clipboard".to_string(),
@@ -181,7 +275,7 @@ pub fn search_apps(query: String, state: State<'_, AppState>) -> Vec<AppEntry> {
 
     // Built-in reindex action.
     if query_lower == "reload" || query_lower == "reindex" {
-        results.push(AppEntry {
+        fixed_top.push(AppEntry {
             id: "action:reindex".to_string(),
             name: "Reindex Windows Applications".to_string(),
             subtitle: "Refresh Start Menu and Microsoft Store app cache".to_string(),
@@ -192,15 +286,42 @@ pub fn search_apps(query: String, state: State<'_, AppState>) -> Vec<AppEntry> {
     }
 
     // Reserve one slot at the bottom for the Google fallback item.
-    let app_slots = MAX_RESULTS.saturating_sub(results.len() + 1);
+    let match_slots = MAX_RESULTS.saturating_sub(fixed_top.len() + 1);
 
     let matcher = SkimMatcherV2::default();
-    let mut scored: Vec<(i64, &AppEntry)> = apps_guard
-        .iter()
-        .filter_map(|entry| {
-            score_entry(&matcher, entry, trimmed, &query_lower).map(|score| (score, entry))
-        })
-        .collect();
+    let mut scored: Vec<(i64, AppEntry)> = Vec::new();
+    let mut seen_names: HashSet<String> = HashSet::new();
+
+    // Score built-in Windows system actions & quick shortcuts first so they override duplicates with crisp SVG icons.
+    for action in BUILTIN_ACTIONS {
+        if let Some(base_score) = score_builtin_action(
+            &matcher,
+            action.name,
+            action.subtitle,
+            action.keywords,
+            &trimmed,
+            &query_lower,
+        ) {
+            let entry = action.to_app_entry();
+            let boost = usage_boost(state.usage.get_count(&entry.launch_target));
+            seen_names.insert(entry.name.to_lowercase());
+            scored.push((base_score + boost, entry));
+        }
+    }
+
+    // Score indexed Start Menu & UWP applications with usage-frequency boost.
+    for entry in apps_snapshot {
+        let lower_name = entry.name.to_lowercase();
+        if seen_names.contains(&lower_name) {
+            continue;
+        }
+        if let Some(base_score) =
+            score_text_match(&matcher, &entry.name, &entry.subtitle, &trimmed, &query_lower)
+        {
+            let boost = usage_boost(state.usage.get_count(&entry.launch_target));
+            scored.push((base_score + boost, entry));
+        }
+    }
 
     scored.sort_by(|(score_a, a), (score_b, b)| {
         score_b
@@ -208,16 +329,16 @@ pub fn search_apps(query: String, state: State<'_, AppState>) -> Vec<AppEntry> {
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
 
+    let mut results = fixed_top;
     results.extend(
         scored
             .into_iter()
-            .take(app_slots)
-            .map(|(_, entry)| entry.clone()),
+            .take(match_slots)
+            .map(|(_, entry)| entry),
     );
+    results.push(make_web_search_entry(&trimmed));
 
-    results.push(make_web_search_entry(trimmed));
-
-    results
+    Ok(results)
 }
 
 #[cfg(windows)]
@@ -271,23 +392,54 @@ fn launch_detached(target: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn launch_entry(target: String, app: AppHandle) -> Result<(), String> {
+pub fn launch_entry(target: String, state: State<'_, AppState>, app: AppHandle) -> Result<(), String> {
     let trimmed = target.trim();
     if trimmed.is_empty() {
         return Err("Launch target cannot be empty".to_string());
     }
 
     launch_detached(trimmed)?;
+    state.usage.record_launch(trimmed);
     hide_main_window(&app);
 
     Ok(())
 }
 
 #[tauri::command]
-pub fn copy_to_clipboard(text: String, app: AppHandle) -> Result<(), String> {
+pub fn run_system_action(
+    action: String,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<(), String> {
+    let trimmed = action.trim();
+    execute_system_action(trimmed)?;
+    state.usage.record_launch(trimmed);
+    hide_main_window(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn reveal_in_explorer(path: String, app: AppHandle) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Path cannot be empty".to_string());
+    }
+
+    reveal_path_in_explorer(trimmed)?;
+    hide_main_window(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn copy_to_clipboard(
+    text: String,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<(), String> {
     app.clipboard()
-        .write_text(text)
+        .write_text(text.clone())
         .map_err(|err| format!("Failed to copy to clipboard: {err}"))?;
+    state.clipboard.record(text);
     hide_main_window(&app);
     Ok(())
 }
@@ -303,7 +455,6 @@ pub fn run_shell_command(command: String, app: AppHandle) -> Result<(), String> 
     {
         use std::process::Command;
 
-        // Prefer Windows Terminal if available, otherwise fall back to PowerShell.
         let launched = Command::new("wt.exe")
             .args(["powershell.exe", "-NoExit", "-Command", trimmed])
             .spawn()

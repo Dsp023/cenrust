@@ -1,4 +1,6 @@
+use crate::clipboard_history::ClipboardHistory;
 use crate::icons::{get_or_extract_icon, ComGuard};
+use crate::usage::UsageTracker;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -19,6 +21,8 @@ pub struct AppEntry {
 #[derive(Clone, Default)]
 pub struct AppState {
     pub apps: Arc<RwLock<Vec<AppEntry>>>,
+    pub usage: UsageTracker,
+    pub clipboard: ClipboardHistory,
 }
 
 const EXCLUDED_KEYWORDS: &[&str] = &[

@@ -42,15 +42,20 @@ function getMonogramLetter(name: string): string {
   return trimmed.length > 0 ? trimmed[0].toUpperCase() : "?";
 }
 
-function getActionHint(entry: AppEntry): string {
+function getActionHint(entry: AppEntry, isConfirming: boolean): string {
+  if (isConfirming) return "Confirm ↵";
   if (
-    (entry.entry_type === "command" || entry.entry_type === "web") &&
+    (entry.entry_type === "command" ||
+      entry.entry_type === "web" ||
+      entry.entry_type === "file" ||
+      entry.entry_type === "clipboard") &&
     !entry.launch_target
   ) {
     return "";
   }
   switch (entry.entry_type) {
     case "calculator":
+    case "clipboard":
       return "Copy ↵";
     case "command":
       return "Run ↵";
@@ -58,8 +63,100 @@ function getActionHint(entry: AppEntry): string {
       return "Search ↵";
     case "action":
       return "Reindex ↵";
+    case "file":
+      return "Open ↵ · Reveal ^↵";
+    case "system_action":
+    case "system_action_confirm":
+      return "Run ↵";
     default:
       return "Open ↵";
+  }
+}
+
+function SystemSvgIcon({ id }: { id: string }) {
+  switch (id) {
+    case "sys:lock":
+      return (
+        <div className="w-7 h-7 rounded-md bg-sky-500/20 border border-sky-400/30 text-sky-300 flex items-center justify-center shrink-0">
+          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+            <rect x="5" y="11" width="14" height="10" rx="2" />
+            <path d="M8 11V7a4 4 0 0 1 8 0v4" strokeLinecap="round" />
+          </svg>
+        </div>
+      );
+    case "sys:sleep":
+      return (
+        <div className="w-7 h-7 rounded-md bg-indigo-500/20 border border-indigo-400/30 text-indigo-300 flex items-center justify-center shrink-0">
+          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+            <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" strokeLinejoin="round" />
+          </svg>
+        </div>
+      );
+    case "sys:restart":
+      return (
+        <div className="w-7 h-7 rounded-md bg-amber-500/20 border border-amber-400/30 text-amber-300 flex items-center justify-center shrink-0">
+          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8" strokeLinecap="round" strokeLinejoin="round" />
+            <path d="M3 3v5h5" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </div>
+      );
+    case "sys:shutdown":
+      return (
+        <div className="w-7 h-7 rounded-md bg-red-500/20 border border-red-400/30 text-red-300 flex items-center justify-center shrink-0">
+          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+            <path d="M12 2v10" strokeLinecap="round" />
+            <path d="M18.4 6.6a9 9 0 1 1-12.8 0" strokeLinecap="round" />
+          </svg>
+        </div>
+      );
+    case "sys:recycle":
+      return (
+        <div className="w-7 h-7 rounded-md bg-rose-500/20 border border-rose-400/30 text-rose-300 flex items-center justify-center shrink-0">
+          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+            <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </div>
+      );
+    case "sys:settings":
+      return (
+        <div className="w-7 h-7 rounded-md bg-zinc-500/25 border border-zinc-400/30 text-zinc-200 flex items-center justify-center shrink-0">
+          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+            <circle cx="12" cy="12" r="3" />
+            <path
+              d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </div>
+      );
+    case "sys:taskmgr":
+      return (
+        <div className="w-7 h-7 rounded-md bg-emerald-500/20 border border-emerald-400/30 text-emerald-300 flex items-center justify-center shrink-0">
+          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+            <path d="M3 12h4l3-7 4 14 3-7h4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </div>
+      );
+    case "sys:control":
+      return (
+        <div className="w-7 h-7 rounded-md bg-cyan-500/20 border border-cyan-400/30 text-cyan-300 flex items-center justify-center shrink-0">
+          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+            <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" strokeLinecap="round" />
+          </svg>
+        </div>
+      );
+    case "sys:security":
+      return (
+        <div className="w-7 h-7 rounded-md bg-blue-500/20 border border-blue-400/30 text-blue-300 flex items-center justify-center shrink-0">
+          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+            <path d="M12 2 4 5v6c0 5.25 3.4 9.74 8 11 4.6-1.26 8-5.75 8-11V5l-8-3Z" strokeLinejoin="round" />
+            <path d="m9 12 2 2 4-4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </div>
+      );
+    default:
+      return null;
   }
 }
 
@@ -73,6 +170,15 @@ function EntryIcon({ entry }: { entry: AppEntry }) {
         className="w-7 h-7 rounded-md object-contain shrink-0"
       />
     );
+  }
+
+  if (
+    entry.entry_type === "system_action" ||
+    entry.entry_type === "system_action_confirm" ||
+    entry.entry_type === "system_shortcut"
+  ) {
+    const icon = SystemSvgIcon({ id: entry.id });
+    if (icon) return icon;
   }
 
   if (entry.entry_type === "calculator") {
@@ -130,6 +236,34 @@ function EntryIcon({ entry }: { entry: AppEntry }) {
     );
   }
 
+  if (entry.entry_type === "file") {
+    return (
+      <div
+        className="w-7 h-7 rounded-md bg-teal-500/20 border border-teal-400/30 text-teal-300 flex items-center justify-center shrink-0"
+        aria-hidden="true"
+      >
+        <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" strokeLinejoin="round" />
+          <path d="M14 2v6h6" strokeLinejoin="round" />
+        </svg>
+      </div>
+    );
+  }
+
+  if (entry.entry_type === "clipboard") {
+    return (
+      <div
+        className="w-7 h-7 rounded-md bg-fuchsia-500/20 border border-fuchsia-400/30 text-fuchsia-300 flex items-center justify-center shrink-0"
+        aria-hidden="true"
+      >
+        <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+          <rect x="8" y="2" width="8" height="4" rx="1" />
+          <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+        </svg>
+      </div>
+    );
+  }
+
   return (
     <div
       className={`w-7 h-7 rounded-md bg-gradient-to-br ${getMonogramGradient(
@@ -146,6 +280,7 @@ function App() {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<AppEntry[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [confirmActionId, setConfirmActionId] = useState<string | null>(null);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const openedAtRef = useRef<number>(0);
@@ -156,6 +291,7 @@ function App() {
   queryRef.current = query;
 
   const hideWindow = useCallback(async () => {
+    setConfirmActionId(null);
     try {
       await appWindow.hide();
     } catch (err) {
@@ -197,11 +333,13 @@ function App() {
   }, []);
 
   const activateEntry = useCallback(
-    async (entry: AppEntry | undefined) => {
+    async (entry: AppEntry | undefined, ctrlPressed = false) => {
       if (!entry) return;
       try {
         switch (entry.entry_type) {
           case "calculator":
+          case "clipboard":
+            if (!entry.launch_target) return;
             await invoke("copy_to_clipboard", { text: entry.launch_target });
             return;
           case "command":
@@ -211,6 +349,25 @@ function App() {
           case "web":
             if (!entry.launch_target) return;
             await invoke("launch_entry", { target: entry.launch_target });
+            return;
+          case "file":
+            if (!entry.launch_target) return;
+            if (ctrlPressed) {
+              await invoke("reveal_in_explorer", { path: entry.launch_target });
+            } else {
+              await invoke("launch_entry", { target: entry.launch_target });
+            }
+            return;
+          case "system_action":
+            await invoke("run_system_action", { action: entry.launch_target });
+            return;
+          case "system_action_confirm":
+            if (confirmActionId !== entry.id) {
+              setConfirmActionId(entry.id);
+              return;
+            }
+            setConfirmActionId(null);
+            await invoke("run_system_action", { action: entry.launch_target });
             return;
           case "action":
             if (entry.launch_target === "reindex") {
@@ -225,10 +382,11 @@ function App() {
         console.error("Failed to activate entry:", err);
       }
     },
-    [hideWindow]
+    [confirmActionId, hideWindow]
   );
 
   useEffect(() => {
+    setConfirmActionId(null);
     void runSearch(query);
   }, [query, runSearch]);
 
@@ -237,20 +395,35 @@ function App() {
   }, [results.length, resizeForResults]);
 
   useEffect(() => {
-    const focusInput = () => {
+    const focusInput = (selectAll = true) => {
       requestAnimationFrame(() => {
         const input = inputRef.current;
         if (!input) return;
         input.focus();
-        input.select();
+        if (selectAll) {
+          input.select();
+        } else {
+          const len = input.value.length;
+          input.setSelectionRange(len, len);
+        }
       });
     };
 
     const unlistenOpened = listen("cenrust://opened", () => {
       openedAtRef.current = Date.now();
+      setConfirmActionId(null);
       setSelectedIndex(0);
       void runSearch(queryRef.current);
-      focusInput();
+      focusInput(true);
+    });
+
+    const unlistenClipboard = listen("cenrust://open-clipboard", () => {
+      openedAtRef.current = Date.now();
+      setConfirmActionId(null);
+      setSelectedIndex(0);
+      setQuery("cb ");
+      void runSearch("cb ");
+      focusInput(false);
     });
 
     const unlistenIcons = listen("cenrust://icons-updated", () => {
@@ -258,15 +431,15 @@ function App() {
     });
 
     const unlistenBlur = appWindow.listen("tauri://blur", () => {
-      // Ignore spurious blur fired while Windows hands focus to the popup.
       if (Date.now() - openedAtRef.current < 150) return;
       void hideWindow();
     });
 
-    focusInput();
+    focusInput(true);
 
     return () => {
       void unlistenOpened.then((fn) => fn());
+      void unlistenClipboard.then((fn) => fn());
       void unlistenIcons.then((fn) => fn());
       void unlistenBlur.then((fn) => fn());
     };
@@ -275,6 +448,7 @@ function App() {
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "ArrowDown" || (e.ctrlKey && e.key.toLowerCase() === "n")) {
       e.preventDefault();
+      setConfirmActionId(null);
       if (results.length > 0) {
         setSelectedIndex((prev) => (prev + 1) % results.length);
       }
@@ -283,6 +457,7 @@ function App() {
 
     if (e.key === "ArrowUp" || (e.ctrlKey && e.key.toLowerCase() === "p")) {
       e.preventDefault();
+      setConfirmActionId(null);
       if (results.length > 0) {
         setSelectedIndex((prev) => (prev - 1 + results.length) % results.length);
       }
@@ -291,12 +466,16 @@ function App() {
 
     if (e.key === "Enter") {
       e.preventDefault();
-      void activateEntry(results[selectedIndex]);
+      void activateEntry(results[selectedIndex], e.ctrlKey);
       return;
     }
 
     if (e.key === "Escape") {
       e.preventDefault();
+      if (confirmActionId) {
+        setConfirmActionId(null);
+        return;
+      }
       if (query.length > 0) {
         setQuery("");
         setSelectedIndex(0);
@@ -334,7 +513,7 @@ function App() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="Search apps, commands, or math..."
+            placeholder="Search apps, files, commands, or math..."
             autoFocus
             spellCheck={false}
             autoComplete="off"
@@ -350,42 +529,66 @@ function App() {
           <div className="py-1" role="listbox" aria-label="Search results">
             {results.map((entry, index) => {
               const isSelected = index === selectedIndex;
-              const hint = getActionHint(entry);
+              const isConfirming = confirmActionId === entry.id;
+              const hint = getActionHint(entry, isConfirming);
+
+              const rowStyle = isConfirming
+                ? "bg-red-500/20 border border-red-400/40"
+                : isSelected
+                ? "bg-white/10 border border-white/10"
+                : "border border-transparent hover:bg-white/5";
+
+              const titleText = isConfirming ? `Confirm ${entry.name}?` : entry.name;
+              const subtitleText = isConfirming
+                ? "Press Enter again to execute immediately · Esc to cancel"
+                : entry.subtitle;
+
               return (
                 <button
                   key={entry.id}
                   type="button"
                   role="option"
                   aria-selected={isSelected}
-                  onMouseEnter={() => setSelectedIndex(index)}
+                  onMouseEnter={() => {
+                    if (index !== selectedIndex) {
+                      setConfirmActionId(null);
+                      setSelectedIndex(index);
+                    }
+                  }}
                   onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => void activateEntry(entry)}
-                  className={`w-[calc(100%-16px)] h-12 px-3 mx-2 my-1 rounded-xl flex items-center justify-between text-left transition-colors cursor-pointer ${
-                    isSelected
-                      ? "bg-white/10 border border-white/10"
-                      : "border border-transparent hover:bg-white/5"
-                  }`}
+                  onClick={(e) => void activateEntry(entry, e.ctrlKey)}
+                  className={`w-[calc(100%-16px)] h-12 px-3 mx-2 my-1 rounded-xl flex items-center justify-between text-left transition-colors cursor-pointer ${rowStyle}`}
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <EntryIcon entry={entry} />
                     <div className="min-w-0 flex flex-col">
                       <span
                         className={`text-sm font-medium truncate leading-tight ${
-                          entry.entry_type === "calculator"
+                          isConfirming
+                            ? "text-red-200"
+                            : entry.entry_type === "calculator"
                             ? "text-emerald-300"
                             : "text-zinc-100"
                         }`}
                       >
-                        {entry.name}
+                        {titleText}
                       </span>
-                      <span className="text-xs text-zinc-500 truncate leading-tight">
-                        {entry.subtitle}
+                      <span
+                        className={`text-xs truncate leading-tight ${
+                          isConfirming ? "text-red-300/80" : "text-zinc-500"
+                        }`}
+                      >
+                        {subtitleText}
                       </span>
                     </div>
                   </div>
 
                   {isSelected && hint && (
-                    <span className="text-[11px] font-medium text-zinc-400 shrink-0 ml-3">
+                    <span
+                      className={`text-[11px] font-medium shrink-0 ml-3 ${
+                        isConfirming ? "text-red-200" : "text-zinc-400"
+                      }`}
+                    >
                       {hint}
                     </span>
                   )}

@@ -9,6 +9,7 @@
     "core:window:allow-set-size",
     "opener:default",
     "global-shortcut:default",
-    "clipboard-manager:default"
+    "clipboard-manager:default",
+    "autostart:default"
   ]
 }
