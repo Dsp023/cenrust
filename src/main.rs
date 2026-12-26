@@ -1,4 +1,4 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![windows_subsystem = "windows"]
 
 mod action_icons;
 mod bangs;
@@ -258,6 +258,7 @@ impl CenrustApp {
         tx: mpsc::Sender<AppEvent>,
         ctx_slot: Arc<Mutex<Option<egui::Context>>>,
         shared_hwnd: Arc<AtomicIsize>,
+        startup_warning: Option<String>,
     ) -> Self {
         let apps = Arc::new(RwLock::new(Vec::new()));
         let usage = UsageTracker::load();
@@ -315,7 +316,7 @@ impl CenrustApp {
             results: Vec::new(),
             selected_index: 0,
             confirm_action_id: None,
-            toast: None,
+            toast: startup_warning.map(|msg| (true, msg, Instant::now() + Duration::from_secs(8))),
             last_height: 0.0,
             icon_textures: HashMap::new(),
         };
@@ -1354,6 +1355,14 @@ fn main() -> eframe::Result<()> {
             .as_ref()
             .is_some_and(|mgr| mgr.register(*hk).is_ok())
     });
+    let startup_warning = if registered_toggle.is_none() {
+        Some(format!(
+            "Hotkey '{}' is already in use by another app. Change it in Settings or close the conflicting app.",
+            initial_settings.toggle_hotkey
+        ))
+    } else {
+        None
+    };
     let registered_clip = clipboard_hk.filter(|hk| {
         hotkey_manager
             .as_ref()
@@ -1492,6 +1501,7 @@ fn main() -> eframe::Result<()> {
                 tx,
                 ctx_slot,
                 shared_hwnd,
+                startup_warning,
             )))
         }),
     )
