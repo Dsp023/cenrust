@@ -1,17 +1,24 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod action_icons;
+mod bangs;
 mod clipboard_history;
+mod dev_utils;
 mod files;
 mod icons;
 mod indexer;
+mod port_killer;
 mod search;
 mod settings;
 mod settings_ui;
 mod system_actions;
-mod ui_icons;
 mod usage;
+mod window_switcher;
 
+use action_icons::{draw_action_icon, draw_magnifying_glass, ORANGE_BRIGHT, ORANGE_DEEP};
+use bangs::{load_or_create_bangs_config, BangsConfig};
 use clipboard_history::{write_clipboard_text, ClipboardHistory};
+use dev_utils::run_eyedropper;
 use eframe::egui::{
     self, Align2, Color32, ColorImage, CornerRadius, FontId, Id, Key, Margin, Pos2, Rect,
     RichText, Stroke, TextureHandle, TextureOptions, Vec2, ViewportBuilder, ViewportCommand,
@@ -22,6 +29,7 @@ use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use icons::{clear_cached_icons, decode_png_rgba};
 use indexer::{spawn_background_index, AppEntry};
+use port_killer::terminate_port_process;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use search::{launch_detached, run_shell_command, search_items};
 use settings::{
@@ -36,16 +44,19 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use system_actions::execute_system_action;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon as TrayIconImage, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use ui_icons::{draw_magnifying_glass, draw_vector_icon, ORANGE_BRIGHT, ORANGE_DEEP};
+use tray_icon::{
+    Icon as TrayIconImage, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+};
 use usage::UsageTracker;
+use window_switcher::focus_window;
 
 const WINDOW_WIDTH: f32 = 680.0;
-const BAR_HEIGHT: f32 = 58.0;
-const ROW_HEIGHT: f32 = 48.0;
+const BAR_HEIGHT: f32 = 60.0;
+const ROW_HEIGHT: f32 = 52.0;
 const ROW_GAP: f32 = 4.0;
 const LIST_PAD: f32 = 12.0;
-const MAX_VISIBLE_HEIGHT: f32 = 560.0;
+const TOAST_HEIGHT: f32 = 28.0;
+const MAX_VISIBLE_HEIGHT: f32 = 580.0;
 
 #[derive(Debug, Clone)]
 enum AppEvent {
@@ -55,6 +66,7 @@ enum AppEvent {
     ToggleAutostart,
     Quit,
     AppsUpdated,
+    ColorPicked(Option<String>),
 }
 
 #[cfg(windows)]
@@ -63,18 +75,16 @@ mod win_native {
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND};
     use windows::Win32::System::Threading::{AttachThreadInput, CreateMutexW, GetCurrentThreadId};
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId,
-        SetForegroundWindow, SetWindowPos, ShowWindow, BringWindowToTop,
-        SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
+        BringWindowToTop, FindWindowW, GetForegroundWindow, GetSystemMetrics,
+        GetWindowThreadProcessId, SetForegroundWindow, SetWindowPos, ShowWindow, SM_CXSCREEN,
+        SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
     };
 
     pub struct SingleInstanceGuard(#[allow(dead_code)] HANDLE);
 
-    /// Acquires a named Win32 mutex so only one Cenrust process runs at a time.
-    /// Returns `None` if another instance is already running (and brings it forward).
     pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
-        let handle = unsafe { CreateMutexW(None, true, w!("Global\\CenrustSingleInstanceMutex")) }
-            .ok()?;
+        let handle =
+            unsafe { CreateMutexW(None, true, w!("Global\\CenrustSingleInstanceMutex")) }.ok()?;
         let last_err = unsafe { GetLastError() };
         if last_err == ERROR_ALREADY_EXISTS {
             unsafe {
@@ -151,6 +161,7 @@ struct CenrustApp {
     usage: UsageTracker,
     clipboard: ClipboardHistory,
     settings: CenrustSettings,
+    bangs: BangsConfig,
     settings_view: Arc<Mutex<SettingsViewState>>,
     pending_settings_actions: Arc<Mutex<Vec<SettingsAction>>>,
 
@@ -179,11 +190,13 @@ struct CenrustApp {
     results: Vec<AppEntry>,
     selected_index: usize,
     confirm_action_id: Option<String>,
+    toast: Option<(bool, String, Instant)>, // (is_err, text, expires_at)
     last_height: f32,
     icon_textures: HashMap<String, TextureHandle>,
 }
 
 impl CenrustApp {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         cc: &eframe::CreationContext<'_>,
         initial_settings: CenrustSettings,
@@ -202,12 +215,12 @@ impl CenrustApp {
         let usage = UsageTracker::load();
         let clipboard = ClipboardHistory::default();
         clipboard.start_watcher();
+        let bangs = load_or_create_bangs_config();
 
         if let Ok(mut slot) = ctx_slot.lock() {
             *slot = Some(cc.egui_ctx.clone());
         }
 
-        // Kick off background app discovery & icon extraction.
         let notify_tx = tx.clone();
         let notify_ctx = cc.egui_ctx.clone();
         spawn_background_index(apps.clone(), move || {
@@ -228,6 +241,7 @@ impl CenrustApp {
             usage,
             clipboard,
             settings: initial_settings,
+            bangs,
             settings_view,
             pending_settings_actions: Arc::new(Mutex::new(Vec::new())),
             hotkey_manager,
@@ -252,6 +266,7 @@ impl CenrustApp {
             results: Vec::new(),
             selected_index: 0,
             confirm_action_id: None,
+            toast: None,
             last_height: 0.0,
             icon_textures: HashMap::new(),
         };
@@ -260,7 +275,11 @@ impl CenrustApp {
         this
     }
 
-    fn init_hwnd_and_vibrancy(&mut self, frame: &eframe::Frame, ctx: &egui::Context) {
+    fn set_toast(&mut self, is_err: bool, text: String, secs: u64) {
+        self.toast = Some((is_err, text, Instant::now() + Duration::from_secs(secs)));
+    }
+
+    fn init_hwnd_and_vibrancy(&mut self, frame: &eframe::Frame) {
         if self.main_hwnd.is_some() {
             return;
         }
@@ -274,25 +293,23 @@ impl CenrustApp {
                     self.vibrancy_applied = true;
                 }
 
-                // Start hidden in the system tray until Alt+Space or tray click.
                 if !self.visible {
                     win_native::hide_hwnd(raw_hwnd);
                 }
-                let _ = ctx;
             }
         }
     }
 
     fn refresh_search(&mut self, preserve_selection: bool) {
         let snapshot = self.apps.read().map(|g| g.clone()).unwrap_or_default();
-        let next = search_items(
+        self.results = search_items(
             &self.query,
             &snapshot,
             &self.usage,
             &self.clipboard,
             &self.settings,
+            &self.bangs,
         );
-        self.results = next;
         if preserve_selection {
             if self.results.is_empty() {
                 self.selected_index = 0;
@@ -361,10 +378,16 @@ impl CenrustApp {
 
     fn resize_for_results(&mut self, ctx: &egui::Context) {
         let count = self.results.len();
-        let target_h = if count == 0 {
-            BAR_HEIGHT + 4.0
+        let toast_h = if self.toast.is_some() {
+            TOAST_HEIGHT
         } else {
-            (BAR_HEIGHT + (count as f32) * (ROW_HEIGHT + ROW_GAP) + LIST_PAD).min(MAX_VISIBLE_HEIGHT)
+            0.0
+        };
+        let target_h = if count == 0 {
+            BAR_HEIGHT + 4.0 + toast_h
+        } else {
+            (BAR_HEIGHT + (count as f32) * (ROW_HEIGHT + ROW_GAP) + LIST_PAD + toast_h)
+                .min(MAX_VISIBLE_HEIGHT)
         };
         if (self.last_height - target_h).abs() > 0.5 {
             self.last_height = target_h;
@@ -378,13 +401,51 @@ impl CenrustApp {
         };
 
         match entry.entry_type.as_str() {
-            "calculator" | "clipboard" => {
+            "calculator" | "clipboard" | "dev_copy" => {
                 if entry.launch_target.is_empty() {
                     return;
                 }
-                if write_clipboard_text(&entry.launch_target).is_ok() {
-                    self.clipboard.record(entry.launch_target);
-                    self.hide_main(ctx);
+                match write_clipboard_text(&entry.launch_target) {
+                    Ok(()) => {
+                        self.clipboard.record(entry.launch_target);
+                        self.hide_main(ctx);
+                    }
+                    Err(err) => self.set_toast(true, err, 4),
+                }
+            }
+            "color_picker" => {
+                self.hide_main(ctx);
+                let tx = self.tx.clone();
+                let repaint_ctx = ctx.clone();
+                run_eyedropper(move |picked| {
+                    let _ = tx.send(AppEvent::ColorPicked(picked));
+                    repaint_ctx.request_repaint();
+                });
+            }
+            "window" => {
+                if entry.launch_target.is_empty() {
+                    return;
+                }
+                match focus_window(&entry.launch_target) {
+                    Ok(()) => self.hide_main(ctx),
+                    Err(err) => self.set_toast(true, err, 4),
+                }
+            }
+            "port_kill" => {
+                if entry.launch_target.is_empty() {
+                    return;
+                }
+                if self.confirm_action_id.as_deref() != Some(entry.id.as_str()) {
+                    self.confirm_action_id = Some(entry.id);
+                    return;
+                }
+                self.confirm_action_id = None;
+                match terminate_port_process(&entry.launch_target) {
+                    Ok(msg) => {
+                        self.set_toast(false, msg, 4);
+                        self.refresh_search(false);
+                    }
+                    Err(err) => self.set_toast(true, err, 5),
                 }
             }
             "command" => {
@@ -435,6 +496,7 @@ impl CenrustApp {
             }
             "action" => {
                 if entry.launch_target == "reindex" {
+                    self.bangs = load_or_create_bangs_config();
                     self.trigger_reindex(ctx);
                     self.hide_main(ctx);
                 } else if entry.launch_target == "settings" {
@@ -523,11 +585,18 @@ impl CenrustApp {
 
         save_settings_to_disk(&next)?;
         self.settings = next;
+        self.bangs = load_or_create_bangs_config();
         self.refresh_search(true);
         Ok(())
     }
 
     fn drain_events(&mut self, ctx: &egui::Context) {
+        if let Some((_, _, expires)) = self.toast {
+            if Instant::now() >= expires {
+                self.toast = None;
+            }
+        }
+
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
                 AppEvent::ToggleLauncher => self.toggle_main(ctx),
@@ -550,6 +619,15 @@ impl CenrustApp {
                         let count = self.apps.read().map(|g| g.len()).unwrap_or(0);
                         sv.sync_stats(count);
                     }
+                }
+                AppEvent::ColorPicked(Some(hex)) => {
+                    let _ = write_clipboard_text(&hex);
+                    self.clipboard.record(hex.clone());
+                    self.set_toast(false, format!("Copied color {hex} to clipboard"), 4);
+                    self.show_main(ctx, false);
+                }
+                AppEvent::ColorPicked(None) => {
+                    // Canceled with Escape — stay quietly in tray.
                 }
                 AppEvent::Quit => {
                     std::process::exit(0);
@@ -593,10 +671,13 @@ impl CenrustApp {
                     }
                 }
                 SettingsAction::Reindex => {
+                    self.bangs = load_or_create_bangs_config();
                     self.trigger_reindex(ctx);
                     if let Ok(mut sv) = self.settings_view.lock() {
-                        sv.status_msg =
-                            Some((false, "Reindexing apps in the background...".to_string()));
+                        sv.status_msg = Some((
+                            false,
+                            "Reindexing apps & reloading config.toml...".to_string(),
+                        ));
                     }
                 }
                 SettingsAction::ClearIcons => {
@@ -636,7 +717,11 @@ impl CenrustApp {
         }
     }
 
-    fn get_or_upload_texture(&mut self, ctx: &egui::Context, entry: &AppEntry) -> Option<TextureHandle> {
+    fn get_or_upload_texture(
+        &mut self,
+        ctx: &egui::Context,
+        entry: &AppEntry,
+    ) -> Option<TextureHandle> {
         if let Some(tex) = self.icon_textures.get(&entry.id) {
             return Some(tex.clone());
         }
@@ -691,7 +776,6 @@ impl CenrustApp {
     }
 
     fn theme_colors(&self) -> (Color32, Color32, Color32, Color32, Color32) {
-        // (shell_bg, rim_color, inner_highlight, selected_fill, accent_text)
         match self.settings.theme.as_str() {
             "obsidian" => (
                 Color32::from_rgba_unmultiplied(18, 18, 22, 238),
@@ -707,7 +791,6 @@ impl CenrustApp {
                 Color32::from_rgba_unmultiplied(230, 80, 18, 52),
                 Color32::from_rgb(255, 240, 228),
             ),
-            // Default liquid "glass" theme with smoked dark glass & Rust-orange rim
             _ => (
                 Color32::from_rgba_unmultiplied(15, 14, 20, 175),
                 ORANGE_BRIGHT,
@@ -729,11 +812,10 @@ impl eframe::App for CenrustApp {
             *slot = Some(ctx.clone());
         }
 
-        self.init_hwnd_and_vibrancy(frame, ctx);
+        self.init_hwnd_and_vibrancy(frame);
         self.drain_events(ctx);
         self.draw_settings_viewport(ctx);
 
-        // Blur-to-hide guard with 150ms post-open grace period.
         if self.visible && self.settings.hide_on_blur {
             let focused = ctx.input(|i| i.focused);
             if focused {
@@ -743,7 +825,6 @@ impl eframe::App for CenrustApp {
             }
         }
 
-        // Handle keyboard navigation before rendering input.
         if self.visible {
             let (down, up, enter, ctrl_enter, escape) = ctx.input(|i| {
                 let ctrl = i.modifiers.ctrl || i.modifiers.command;
@@ -784,7 +865,11 @@ impl eframe::App for CenrustApp {
         let (shell_bg, rim_color, top_highlight, selected_fill, accent_text) = self.theme_colors();
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(Margin::same(2)))
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::TRANSPARENT)
+                    .inner_margin(Margin::same(2)),
+            )
             .show(ctx, |ui| {
                 let full_rect = ui.available_rect_before_wrap();
                 let painter = ui.painter().clone();
@@ -793,13 +878,22 @@ impl eframe::App for CenrustApp {
                 // Smoked-glass shell
                 painter.rect_filled(full_rect, radius, shell_bg);
 
-                // Warm orange outer rim glow (liquid glass gradient effect)
                 if self.settings.theme != "obsidian" {
                     let glow_stroke = Stroke::new(
                         3.0_f32,
-                        Color32::from_rgba_unmultiplied(ORANGE_DEEP.r(), ORANGE_DEEP.g(), ORANGE_DEEP.b(), 42),
+                        Color32::from_rgba_unmultiplied(
+                            ORANGE_DEEP.r(),
+                            ORANGE_DEEP.g(),
+                            ORANGE_DEEP.b(),
+                            42,
+                        ),
                     );
-                    painter.rect_stroke(full_rect.shrink(1.0), radius, glow_stroke, egui::StrokeKind::Inside);
+                    painter.rect_stroke(
+                        full_rect.shrink(1.0),
+                        radius,
+                        glow_stroke,
+                        egui::StrokeKind::Inside,
+                    );
                 }
                 painter.rect_stroke(
                     full_rect,
@@ -808,7 +902,7 @@ impl eframe::App for CenrustApp {
                     egui::StrokeKind::Inside,
                 );
 
-                // Soft inner top highlight bar
+                // Inner top highlight
                 let highlight_rect = Rect::from_min_max(
                     Pos2::new(full_rect.left() + 20.0, full_rect.top() + 1.5),
                     Pos2::new(full_rect.right() - 20.0, full_rect.top() + 2.8),
@@ -816,13 +910,11 @@ impl eframe::App for CenrustApp {
                 painter.rect_filled(highlight_rect, CornerRadius::same(1), top_highlight);
 
                 // Top search bar
-                let bar_rect = Rect::from_min_size(
-                    full_rect.min,
-                    Vec2::new(full_rect.width(), BAR_HEIGHT),
-                );
+                let bar_rect =
+                    Rect::from_min_size(full_rect.min, Vec2::new(full_rect.width(), BAR_HEIGHT));
 
                 let icon_rect = Rect::from_center_size(
-                    Pos2::new(bar_rect.left() + 28.0, bar_rect.center().y),
+                    Pos2::new(bar_rect.left() + 30.0, bar_rect.center().y),
                     Vec2::splat(20.0),
                 );
                 let glass_color = if self.settings.theme == "obsidian" {
@@ -834,8 +926,8 @@ impl eframe::App for CenrustApp {
 
                 // Search TextEdit
                 let input_rect = Rect::from_min_max(
-                    Pos2::new(bar_rect.left() + 50.0, bar_rect.top() + 13.0),
-                    Pos2::new(bar_rect.right() - 78.0, bar_rect.bottom() - 13.0),
+                    Pos2::new(bar_rect.left() + 54.0, bar_rect.top() + 14.0),
+                    Pos2::new(bar_rect.right() - 78.0, bar_rect.bottom() - 14.0),
                 );
                 let input_id = Id::new("cenrust-search-input");
                 let mut query_changed = false;
@@ -846,7 +938,7 @@ impl eframe::App for CenrustApp {
                         .font(FontId::proportional(17.5))
                         .text_color(accent_text)
                         .hint_text(
-                            RichText::new("Search apps, files, commands, or math...")
+                            RichText::new("Search apps, w, port, f, cb, !gh, uuid, math...")
                                 .color(Color32::from_gray(125)),
                         )
                         .desired_width(input_rect.width());
@@ -876,7 +968,11 @@ impl eframe::App for CenrustApp {
                 }
 
                 // Right badge
-                let badge_label = if self.query.is_empty() { "Cenrust" } else { "ESC" };
+                let badge_label = if self.query.is_empty() {
+                    "Cenrust"
+                } else {
+                    "ESC"
+                };
                 let badge_rect = Rect::from_center_size(
                     Pos2::new(bar_rect.right() - 38.0, bar_rect.center().y),
                     Vec2::new(54.0, 22.0),
@@ -900,9 +996,39 @@ impl eframe::App for CenrustApp {
                     Color32::from_gray(180),
                 );
 
+                // Inline status toast strip (for port kills, color picker, errors)
+                let toast_offset = if let Some((is_err, ref msg, _)) = self.toast {
+                    let toast_rect = Rect::from_min_size(
+                        Pos2::new(full_rect.left() + 14.0, bar_rect.bottom()),
+                        Vec2::new(full_rect.width() - 28.0, TOAST_HEIGHT - 4.0),
+                    );
+                    let (tbg, tcol) = if is_err {
+                        (
+                            Color32::from_rgba_unmultiplied(239, 68, 68, 42),
+                            Color32::from_rgb(254, 202, 202),
+                        )
+                    } else {
+                        (
+                            Color32::from_rgba_unmultiplied(255, 146, 48, 36),
+                            ORANGE_BRIGHT,
+                        )
+                    };
+                    painter.rect_filled(toast_rect, CornerRadius::same(6), tbg);
+                    painter.text(
+                        Pos2::new(toast_rect.left() + 10.0, toast_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        msg,
+                        FontId::proportional(11.5),
+                        tcol,
+                    );
+                    TOAST_HEIGHT
+                } else {
+                    0.0
+                };
+
                 // Results list
                 if !self.results.is_empty() {
-                    let div_y = bar_rect.bottom();
+                    let div_y = bar_rect.bottom() + toast_offset;
                     painter.line_segment(
                         [
                             Pos2::new(full_rect.left() + 12.0, div_y),
@@ -943,55 +1069,68 @@ impl eframe::App for CenrustApp {
                                 if is_confirming {
                                     row_painter.rect_filled(
                                         row_rect,
-                                        CornerRadius::same(11),
+                                        CornerRadius::same(12),
                                         Color32::from_rgba_unmultiplied(239, 68, 68, 48),
                                     );
                                     row_painter.rect_stroke(
                                         row_rect,
-                                        CornerRadius::same(11),
-                                        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(248, 113, 113, 120)),
+                                        CornerRadius::same(12),
+                                        Stroke::new(
+                                            1.0_f32,
+                                            Color32::from_rgba_unmultiplied(248, 113, 113, 130),
+                                        ),
                                         egui::StrokeKind::Inside,
                                     );
                                 } else if is_selected {
                                     row_painter.rect_filled(
                                         row_rect,
-                                        CornerRadius::same(11),
+                                        CornerRadius::same(12),
                                         selected_fill,
                                     );
                                     row_painter.rect_stroke(
                                         row_rect,
-                                        CornerRadius::same(11),
+                                        CornerRadius::same(12),
                                         Stroke::new(
                                             1.0_f32,
                                             if self.settings.theme == "obsidian" {
                                                 Color32::from_white_alpha(28)
                                             } else {
-                                                Color32::from_rgba_unmultiplied(255, 146, 48, 70)
+                                                Color32::from_rgba_unmultiplied(255, 146, 48, 82)
                                             },
                                         ),
                                         egui::StrokeKind::Inside,
                                     );
                                 }
 
-                                // Icon (extracted native PNG texture OR smoked-glass orange vector SVG)
+                                // Unified 36×36 icon box: native PNG texture if extracted,
+                                // else smoked-glass + Rust-orange liquid-glass vector tile.
                                 let icon_box = Rect::from_center_size(
                                     Pos2::new(row_rect.left() + 26.0, row_rect.center().y),
-                                    Vec2::splat(28.0),
+                                    Vec2::splat(36.0),
                                 );
                                 if let Some(tex) = self.get_or_upload_texture(ctx, entry) {
                                     row_painter.image(
                                         tex.id(),
-                                        icon_box,
+                                        icon_box.shrink(3.0),
                                         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                                         Color32::WHITE,
                                     );
                                 } else {
-                                    draw_vector_icon(row_painter, icon_box, entry);
+                                    draw_action_icon(
+                                        row_painter,
+                                        icon_box,
+                                        entry,
+                                        &self.settings.theme,
+                                        is_selected,
+                                    );
                                 }
 
-                                // Text
                                 let title = if is_confirming {
-                                    format!("Confirm {}?", entry.name)
+                                    if entry.entry_type == "port_kill" {
+                                        format!("Confirm Kill {}?", entry.name)
+                                    } else {
+                                        format!("Confirm {}?", entry.name)
+                                    }
                                 } else {
                                     entry.name.clone()
                                 };
@@ -1003,8 +1142,10 @@ impl eframe::App for CenrustApp {
 
                                 let title_color = if is_confirming {
                                     Color32::from_rgb(254, 202, 202)
-                                } else if entry.entry_type == "calculator" {
-                                    Color32::from_rgb(134, 239, 172)
+                                } else if entry.entry_type == "calculator"
+                                    || entry.entry_type == "dev_copy"
+                                {
+                                    ORANGE_BRIGHT
                                 } else {
                                     accent_text
                                 };
@@ -1015,32 +1156,38 @@ impl eframe::App for CenrustApp {
                                 };
 
                                 row_painter.text(
-                                    Pos2::new(row_rect.left() + 52.0, row_rect.center().y - 7.0),
+                                    Pos2::new(row_rect.left() + 56.0, row_rect.center().y - 8.0),
                                     Align2::LEFT_CENTER,
                                     title,
                                     FontId::proportional(13.5),
                                     title_color,
                                 );
                                 row_painter.text(
-                                    Pos2::new(row_rect.left() + 52.0, row_rect.center().y + 9.0),
+                                    Pos2::new(row_rect.left() + 56.0, row_rect.center().y + 9.0),
                                     Align2::LEFT_CENTER,
                                     subtitle,
                                     FontId::proportional(11.0),
                                     sub_color,
                                 );
 
-                                // Right hint
                                 if is_selected {
                                     let hint = if is_confirming {
                                         "Confirm ↵"
                                     } else {
                                         match entry.entry_type.as_str() {
-                                            "calculator" | "clipboard" => "Copy ↵",
-                                            "command" | "system_action" | "system_action_confirm" => "Run ↵",
+                                            "calculator" | "clipboard" | "dev_copy" => "Copy ↵",
+                                            "color_picker" => "Pick ↵",
+                                            "window" => "Focus ↵",
+                                            "port_kill" => "Kill ↵",
+                                            "command" | "system_action" | "system_action_confirm" => {
+                                                "Run ↵"
+                                            }
                                             "web" => "Search ↵",
                                             "file" => "Open ↵ · Reveal ^↵",
-                                            "action" if entry.launch_target == "settings" => "Configure ↵",
-                                            "action" => "Reindex ↵",
+                                            "action" if entry.launch_target == "settings" => {
+                                                "Configure ↵"
+                                            }
+                                            "action" => "Reload ↵",
                                             _ => "Open ↵",
                                         }
                                     };
@@ -1080,7 +1227,6 @@ fn load_embedded_icon() -> Option<(Vec<u8>, u32, u32)> {
 }
 
 fn main() -> eframe::Result<()> {
-    // Enforce single instance via Win32 CreateMutexW.
     let _instance_guard = match win_native::acquire_single_instance() {
         Some(g) => g,
         None => return Ok(()),
@@ -1089,7 +1235,6 @@ fn main() -> eframe::Result<()> {
     let mut initial_settings = load_settings();
     initial_settings.launch_at_startup = is_autostart_enabled();
 
-    // Load embedded crab icon for both window and tray icon.
     let embedded_icon = load_embedded_icon();
     let viewport_icon = embedded_icon.as_ref().map(|(rgba, w, h)| {
         Arc::new(egui::IconData {
@@ -1098,11 +1243,10 @@ fn main() -> eframe::Result<()> {
             height: *h,
         })
     });
-    let tray_icon_img = embedded_icon.as_ref().and_then(|(rgba, w, h)| {
-        TrayIconImage::from_rgba(rgba.clone(), *w, *h).ok()
-    });
+    let tray_icon_img = embedded_icon
+        .as_ref()
+        .and_then(|(rgba, w, h)| TrayIconImage::from_rgba(rgba.clone(), *w, *h).ok());
 
-    // Build system tray menu.
     let menu = Menu::new();
     let toggle_item = MenuItem::with_id("toggle", "Toggle Cenrust", true, None);
     let settings_item = MenuItem::with_id("settings", "Settings...", true, None);
@@ -1132,7 +1276,6 @@ fn main() -> eframe::Result<()> {
     }
     let tray_icon = tray_builder.build().ok();
 
-    // Register global hotkeys.
     let hotkey_manager = GlobalHotKeyManager::new().ok();
     let toggle_hk = parse_hotkey(&initial_settings.toggle_hotkey, "Toggle hotkey")
         .or_else(|_| parse_hotkey(DEFAULT_TOGGLE_HOTKEY, "Toggle hotkey"))
@@ -1165,7 +1308,6 @@ fn main() -> eframe::Result<()> {
     let (tx, rx) = mpsc::channel::<AppEvent>();
     let ctx_slot: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
 
-    // Background thread polling tray clicks, tray menu events, and global hotkeys.
     {
         let ev_tx = tx.clone();
         let ev_ctx = ctx_slot.clone();

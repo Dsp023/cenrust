@@ -1,9 +1,13 @@
+use crate::bangs::{match_aliases, match_bang, url_encode, BangsConfig};
 use crate::clipboard_history::ClipboardHistory;
+use crate::dev_utils::match_dev_utilities;
 use crate::files::search_files_sync;
 use crate::indexer::AppEntry;
+use crate::port_killer::search_listening_ports;
 use crate::settings::CenrustSettings;
 use crate::system_actions::BUILTIN_ACTIONS;
 use crate::usage::UsageTracker;
+use crate::window_switcher::list_open_windows;
 use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher;
 use std::collections::HashSet;
@@ -73,20 +77,6 @@ fn score_builtin_action(
     }
 
     best
-}
-
-fn url_encode(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() * 2);
-    for byte in input.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(byte as char);
-            }
-            b' ' => out.push('+'),
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
 }
 
 fn format_math_result(value: f64) -> String {
@@ -163,16 +153,63 @@ fn strip_clipboard_prefix(trimmed: &str) -> Option<&str> {
     None
 }
 
+fn strip_window_prefix(trimmed: &str) -> Option<&str> {
+    let lower = trimmed.to_lowercase();
+    if lower == "w" {
+        return Some("");
+    }
+    if lower.starts_with("w ") {
+        return Some(trimmed[2..].trim());
+    }
+    None
+}
+
+fn strip_port_prefix(trimmed: &str) -> Option<&str> {
+    let lower = trimmed.to_lowercase();
+    if lower == "port" || lower == "kill" {
+        return Some("");
+    }
+    if lower.starts_with("port ") {
+        return Some(trimmed[5..].trim());
+    }
+    if lower.starts_with("kill ") {
+        return Some(trimmed[5..].trim());
+    }
+    None
+}
+
 pub fn search_items(
     query: &str,
     apps: &[AppEntry],
     usage: &UsageTracker,
     clipboard: &ClipboardHistory,
     cfg: &CenrustSettings,
+    bangs: &BangsConfig,
 ) -> Vec<AppEntry> {
     let trimmed = query.trim();
     let max_results = cfg.max_results.clamp(3, 15);
 
+    // Custom bangs (!gh, !yt, !g, !crates, or user-defined in config.toml)
+    if let Some(entry) = match_bang(trimmed, bangs) {
+        return vec![entry];
+    }
+
+    // Built-in dev/utility generators (uuid, now/ts, b64 <text>, hex/color)
+    if let Some(dev_entries) = match_dev_utilities(trimmed) {
+        return dev_entries;
+    }
+
+    // Open Window Switcher (`w` / `w <query>`)
+    if let Some(win_query) = strip_window_prefix(trimmed) {
+        return list_open_windows(win_query, max_results);
+    }
+
+    // Dev Port Killer (`port <n>` / `kill <n>`)
+    if let Some(port_query) = strip_port_prefix(trimmed) {
+        return search_listening_ports(port_query, max_results);
+    }
+
+    // Shell runner (`> <command>`)
     if let Some(rest) = trimmed.strip_prefix('>') {
         let command = rest.trim();
         if command.is_empty() {
@@ -195,6 +232,7 @@ pub fn search_items(
         }];
     }
 
+    // Web search (`? <query>`)
     if let Some(rest) = trimmed.strip_prefix('?') {
         let web_query = rest.trim();
         if web_query.is_empty() {
@@ -210,10 +248,12 @@ pub fn search_items(
         return vec![make_web_search_entry(web_query)];
     }
 
+    // Clipboard history (`cb` / `cb <filter>`)
     if let Some(filter) = strip_clipboard_prefix(trimmed) {
         return clipboard.search(filter, max_results);
     }
 
+    // Quick file search (`f <query>` / `file <query>`)
     if let Some(file_query) = strip_file_prefix(trimmed) {
         return search_files_sync(
             file_query,
@@ -255,13 +295,16 @@ pub fn search_items(
     if query_lower == "reload" || query_lower == "reindex" {
         fixed_top.push(AppEntry {
             id: "action:reindex".to_string(),
-            name: "Reindex Windows Applications".to_string(),
-            subtitle: "Refresh Start Menu and Microsoft Store app cache".to_string(),
+            name: "Reindex Windows Applications & Reload Config".to_string(),
+            subtitle: "Refresh app index, icons, and config.toml bangs/aliases".to_string(),
             launch_target: "reindex".to_string(),
             entry_type: "action".to_string(),
             icon_png: None,
         });
     }
+
+    // Custom quick-launch aliases from %AppData%\cenrust\config.toml
+    fixed_top.extend(match_aliases(&query_lower, bangs).into_iter().take(2));
 
     let match_slots = max_results.saturating_sub(fixed_top.len() + 1);
     let matcher = SkimMatcherV2::default();

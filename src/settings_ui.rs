@@ -1,6 +1,6 @@
 use crate::icons::count_cached_icons;
 use crate::settings::{config_dir, local_cache_dir, CenrustSettings};
-use crate::ui_icons::{ORANGE_BRIGHT, ORANGE_DEEP};
+use crate::action_icons::{ORANGE_BRIGHT, ORANGE_DEEP};
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
