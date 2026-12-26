@@ -38,7 +38,7 @@ use settings::{
 };
 use settings_ui::{render_settings_ui, SettingsAction, SettingsViewState};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -72,30 +72,66 @@ enum AppEvent {
 #[cfg(windows)]
 mod win_native {
     use windows::core::w;
-    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND};
-    use windows::Win32::System::Threading::{AttachThreadInput, CreateMutexW, GetCurrentThreadId};
+    use windows::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, WPARAM,
+    };
+    use windows::Win32::System::Threading::{
+        AttachThreadInput, CreateEventW, CreateMutexW, GetCurrentThreadId, OpenEventW, SetEvent,
+        WaitForSingleObject, EVENT_MODIFY_STATE,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, FindWindowW, GetForegroundWindow, GetSystemMetrics,
-        GetWindowThreadProcessId, SetForegroundWindow, SetWindowPos, ShowWindow, SM_CXSCREEN,
-        SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
+        BringWindowToTop, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId,
+        IsWindowVisible, PostMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
+        HWND_TOPMOST, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOSIZE, SW_HIDE, SW_SHOW,
+        WM_NULL,
     };
 
-    pub struct SingleInstanceGuard(#[allow(dead_code)] HANDLE);
+    pub struct SingleInstanceGuard(#[allow(dead_code)] HANDLE, #[allow(dead_code)] Option<HANDLE>);
 
-    pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
-        let handle =
+    const SHOW_EVENT_NAME: windows::core::PCWSTR = w!("Global\\CenrustShowEvent");
+
+    /// Acquires a named Win32 mutex so only one Cenrust process runs at a time.
+    /// If another instance is already running, signals its `Show` event so it toggles open.
+    pub fn acquire_single_instance() -> Option<(SingleInstanceGuard, Option<isize>)> {
+        let mutex =
             unsafe { CreateMutexW(None, true, w!("Global\\CenrustSingleInstanceMutex")) }.ok()?;
         let last_err = unsafe { GetLastError() };
         if last_err == ERROR_ALREADY_EXISTS {
             unsafe {
-                if let Ok(hwnd) = FindWindowW(None, w!("Cenrust")) {
-                    let _ = ShowWindow(hwnd, SW_SHOW);
-                    let _ = SetForegroundWindow(hwnd);
+                let _ = CloseHandle(mutex);
+                if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, SHOW_EVENT_NAME) {
+                    let _ = SetEvent(ev);
+                    let _ = CloseHandle(ev);
                 }
             }
             return None;
         }
-        Some(SingleInstanceGuard(handle))
+
+        let show_ev = unsafe { CreateEventW(None, false, false, SHOW_EVENT_NAME) }.ok();
+        let show_ev_raw = show_ev.map(|h| h.0 as isize);
+        Some((SingleInstanceGuard(mutex, show_ev), show_ev_raw))
+    }
+
+    pub fn poll_show_event(event_raw: isize) -> bool {
+        let handle = HANDLE(event_raw as *mut _);
+        unsafe { WaitForSingleObject(handle, 0).0 == 0 }
+    }
+
+    pub fn wake_window_loop(hwnd_raw: isize) {
+        let target = HWND(hwnd_raw as *mut _);
+        unsafe {
+            let _ = PostMessageW(target, WM_NULL, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    pub fn is_hwnd_visible(hwnd_raw: isize) -> bool {
+        let target = HWND(hwnd_raw as *mut _);
+        unsafe { IsWindowVisible(target).as_bool() }
+    }
+
+    pub fn is_hwnd_foreground(hwnd_raw: isize) -> bool {
+        let target = HWND(hwnd_raw as *mut _);
+        unsafe { GetForegroundWindow() == target }
     }
 
     pub fn force_foreground(hwnd_raw: isize) {
@@ -132,12 +168,12 @@ mod win_native {
             let y = ((screen_h as f64) * 0.22) as i32;
             let _ = SetWindowPos(
                 target,
-                None,
+                HWND_TOPMOST,
                 x,
                 y,
                 0,
                 0,
-                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                SWP_NOSIZE | SWP_NOACTIVATE,
             );
             let _ = ShowWindow(target, SW_SHOW);
         }
@@ -148,8 +184,18 @@ mod win_native {
 #[cfg(not(windows))]
 mod win_native {
     pub struct SingleInstanceGuard;
-    pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
-        Some(SingleInstanceGuard)
+    pub fn acquire_single_instance() -> Option<(SingleInstanceGuard, Option<isize>)> {
+        Some((SingleInstanceGuard, None))
+    }
+    pub fn poll_show_event(_event_raw: isize) -> bool {
+        false
+    }
+    pub fn wake_window_loop(_hwnd_raw: isize) {}
+    pub fn is_hwnd_visible(_hwnd_raw: isize) -> bool {
+        true
+    }
+    pub fn is_hwnd_foreground(_hwnd_raw: isize) -> bool {
+        true
     }
     pub fn force_foreground(_hwnd_raw: isize) {}
     pub fn hide_hwnd(_hwnd_raw: isize) {}
@@ -176,6 +222,7 @@ struct CenrustApp {
     rx: Receiver<AppEvent>,
     tx: mpsc::Sender<AppEvent>,
     ctx_slot: Arc<Mutex<Option<egui::Context>>>,
+    shared_hwnd: Arc<AtomicIsize>,
 
     main_hwnd: Option<isize>,
     vibrancy_applied: bool,
@@ -210,6 +257,7 @@ impl CenrustApp {
         rx: Receiver<AppEvent>,
         tx: mpsc::Sender<AppEvent>,
         ctx_slot: Arc<Mutex<Option<egui::Context>>>,
+        shared_hwnd: Arc<AtomicIsize>,
     ) -> Self {
         let apps = Arc::new(RwLock::new(Vec::new()));
         let usage = UsageTracker::load();
@@ -254,13 +302,14 @@ impl CenrustApp {
             rx,
             tx,
             ctx_slot,
+            shared_hwnd,
             main_hwnd: None,
             vibrancy_applied: false,
-            visible: false,
+            visible: true,
             settings_open: Arc::new(AtomicBool::new(false)),
-            opened_at: Instant::now() - Duration::from_secs(10),
+            opened_at: Instant::now(),
             was_focused: false,
-            need_focus_input: false,
+            need_focus_input: true,
             select_all_on_focus: true,
             query: String::new(),
             results: Vec::new(),
@@ -279,7 +328,7 @@ impl CenrustApp {
         self.toast = Some((is_err, text, Instant::now() + Duration::from_secs(secs)));
     }
 
-    fn init_hwnd_and_vibrancy(&mut self, frame: &eframe::Frame) {
+    fn init_hwnd_and_vibrancy(&mut self, frame: &eframe::Frame, ctx: &egui::Context) {
         if self.main_hwnd.is_some() {
             return;
         }
@@ -287,15 +336,16 @@ impl CenrustApp {
             if let RawWindowHandle::Win32(win32) = wh.as_raw() {
                 let raw_hwnd = win32.hwnd.get();
                 self.main_hwnd = Some(raw_hwnd);
+                self.shared_hwnd.store(raw_hwnd, Ordering::SeqCst);
 
                 if !self.vibrancy_applied {
                     let _ = window_vibrancy::apply_acrylic(wh, Some((15, 14, 20, 175)));
                     self.vibrancy_applied = true;
                 }
 
-                if !self.visible {
-                    win_native::hide_hwnd(raw_hwnd);
-                }
+                // Show and center cleanly on first launch so the user sees it immediately.
+                self.opened_at = Instant::now();
+                win_native::show_and_center_hwnd(raw_hwnd, WINDOW_WIDTH, ctx.pixels_per_point());
             }
         }
     }
@@ -357,7 +407,11 @@ impl CenrustApp {
     }
 
     fn toggle_main(&mut self, ctx: &egui::Context) {
-        if self.visible {
+        let actually_visible = self
+            .main_hwnd
+            .map(win_native::is_hwnd_visible)
+            .unwrap_or(self.visible);
+        if actually_visible && self.visible {
             self.hide_main(ctx);
         } else {
             self.show_main(ctx, false);
@@ -812,15 +866,23 @@ impl eframe::App for CenrustApp {
             *slot = Some(ctx.clone());
         }
 
-        self.init_hwnd_and_vibrancy(frame);
+        self.init_hwnd_and_vibrancy(frame, ctx);
         self.drain_events(ctx);
         self.draw_settings_viewport(ctx);
 
-        if self.visible && self.settings.hide_on_blur {
-            let focused = ctx.input(|i| i.focused);
+        // Keep event draining responsive even while the Win32 window is hidden.
+        if !self.visible {
+            ctx.request_repaint_after(Duration::from_millis(60));
+        }
+
+        if self.visible && self.settings.hide_on_blur && !self.settings_open.load(Ordering::SeqCst) {
+            let focused = self
+                .main_hwnd
+                .map(win_native::is_hwnd_foreground)
+                .unwrap_or_else(|| ctx.input(|i| i.focused));
             if focused {
                 self.was_focused = true;
-            } else if self.was_focused && self.opened_at.elapsed() > Duration::from_millis(150) {
+            } else if self.was_focused && self.opened_at.elapsed() > Duration::from_millis(220) {
                 self.hide_main(ctx);
             }
         }
@@ -1227,8 +1289,8 @@ fn load_embedded_icon() -> Option<(Vec<u8>, u32, u32)> {
 }
 
 fn main() -> eframe::Result<()> {
-    let _instance_guard = match win_native::acquire_single_instance() {
-        Some(g) => g,
+    let (_instance_guard, show_event_raw) = match win_native::acquire_single_instance() {
+        Some(pair) => pair,
         None => return Ok(()),
     };
 
@@ -1307,10 +1369,12 @@ fn main() -> eframe::Result<()> {
 
     let (tx, rx) = mpsc::channel::<AppEvent>();
     let ctx_slot: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
+    let shared_hwnd = Arc::new(AtomicIsize::new(0));
 
     {
         let ev_tx = tx.clone();
         let ev_ctx = ctx_slot.clone();
+        let ev_hwnd = shared_hwnd.clone();
         let toggle_id_ref = active_toggle_id.clone();
         let clip_id_ref = active_clip_id.clone();
         let toggle_menu_id = toggle_item.id().clone();
@@ -1324,6 +1388,11 @@ fn main() -> eframe::Result<()> {
             let hk_rx = GlobalHotKeyEvent::receiver();
 
             let wake = || {
+                // Force-wake the Win32 message loop even if the window is currently SW_HIDE'd.
+                let hwnd = ev_hwnd.load(Ordering::SeqCst);
+                if hwnd != 0 {
+                    win_native::wake_window_loop(hwnd);
+                }
                 if let Ok(slot) = ev_ctx.lock() {
                     if let Some(ref c) = *slot {
                         c.request_repaint();
@@ -1332,6 +1401,13 @@ fn main() -> eframe::Result<()> {
             };
 
             loop {
+                if let Some(ev_raw) = show_event_raw {
+                    if win_native::poll_show_event(ev_raw) {
+                        let _ = ev_tx.send(AppEvent::ToggleLauncher);
+                        wake();
+                    }
+                }
+
                 while let Ok(ev) = menu_rx.try_recv() {
                     if ev.id == toggle_menu_id {
                         let _ = ev_tx.send(AppEvent::ToggleLauncher);
@@ -1415,6 +1491,7 @@ fn main() -> eframe::Result<()> {
                 rx,
                 tx,
                 ctx_slot,
+                shared_hwnd,
             )))
         }),
     )
