@@ -1,0 +1,42 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Cenrust
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Press Alt+Space
+        2. Type '...'
+        3. Click / press '...'
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Cenrust version
+      placeholder: "v0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version & build
+      description: Run `winver` to check.
+      placeholder: "Windows 11 26H2 (Build 26300)"
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context / screenshots
+      description: Monitor setup, DPI scaling, theme (Dark/Light), or screenshots if helpful.

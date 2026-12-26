@@ -178,3 +178,12 @@ The stripped release executable is generated at `target\release\cenrust.exe` (**
    git push origin main --tags
    ```
 4. Attach `target\release\cenrust.exe` as the release asset on GitHub Releases.
+
+---
+
+## Contributing, Security & License
+
+- **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+- **Changelog:** See [CHANGELOG.md](CHANGELOG.md)
+- **Security:** See [SECURITY.md](SECURITY.md)
+- **License:** [MIT License](LICENSE) © 2026 Dsp023
