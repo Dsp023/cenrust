@@ -1,52 +1,25 @@
 use crate::indexer::AppEntry;
-use crate::theme::{TEXT_PRIMARY, TEXT_SECONDARY};
 use eframe::egui::{self, Color32, CornerRadius, Painter, Pos2, Rect, Stroke, Vec2};
 use std::f32::consts::{PI, TAU};
 
 pub fn draw_magnifying_glass(painter: &Painter, center: Pos2, size: f32, color: Color32) {
     let r = size * 0.34;
-    let c = center - Vec2::new(size * 0.09, size * 0.09);
-    let stroke = Stroke::new(1.6_f32, color);
+    let c = center - Vec2::new(size * 0.08, size * 0.08);
+    let stroke = Stroke::new(1.5_f32, color);
     painter.circle_stroke(c, r, stroke);
     let dir = Vec2::new(0.707, 0.707);
-    painter.line_segment([c + dir * r, c + dir * (r + size * 0.25)], stroke);
+    painter.line_segment([c + dir * r, c + dir * (r + size * 0.26)], stroke);
 }
 
-/// Soft frosted glass rounded tile with delicate hairline rim and crisp monochrome white glyph,
-/// matching the airy blurred-glass look.
-pub fn draw_action_icon(painter: &Painter, rect: Rect, entry: &AppEntry, selected: bool) {
-    let radius = CornerRadius::same(8);
-    let tile_bg = if selected {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 42)
-    } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 22)
-    };
-    let tile_stroke = if selected {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 68)
-    } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 34)
-    };
-    let glyph_color = if selected {
-        TEXT_PRIMARY
-    } else {
-        TEXT_SECONDARY
-    };
-
-    painter.rect_filled(rect, radius, tile_bg);
-    painter.rect_stroke(
-        rect,
-        radius,
-        Stroke::new(1.0_f32, tile_stroke),
-        egui::StrokeKind::Inside,
-    );
-
-    let c = rect.center();
-    let s = rect.width().min(rect.height()) * 0.26;
-    let stroke = Stroke::new(1.45_f32, glyph_color);
+/// Crisp 1.5px monochrome outline stroke icons with ZERO background boxes.
+pub fn draw_action_icon(painter: &Painter, center: Pos2, size: f32, entry: &AppEntry, color: Color32) {
+    let stroke = Stroke::new(1.5_f32, color);
+    let s = size * 0.42;
+    let c = center;
 
     match entry.id.as_str() {
         "sys:lock" => {
-            let body = Rect::from_center_size(c + Vec2::new(0.0, s * 0.28), Vec2::new(s * 1.38, s * 1.0));
+            let body = Rect::from_center_size(c + Vec2::new(0.0, s * 0.26), Vec2::new(s * 1.38, s * 1.0));
             painter.rect_stroke(body, CornerRadius::same(2), stroke, egui::StrokeKind::Middle);
             draw_arc(painter, c + Vec2::new(0.0, -s * 0.22), s * 0.44, PI, TAU, stroke);
         }
@@ -71,13 +44,7 @@ pub fn draw_action_icon(painter: &Painter, rect: Rect, entry: &AppEntry, selecte
             painter.rect_stroke(bin, CornerRadius::same(1), stroke, egui::StrokeKind::Middle);
         }
         "sys:settings" | "sys:cenrust-settings" => {
-            painter.circle_stroke(c, s * 0.42, stroke);
-            for i in 0..8 {
-                let ang = (i as f32) * (TAU / 8.0);
-                let p0 = Pos2::new(c.x + ang.cos() * s * 0.60, c.y + ang.sin() * s * 0.60);
-                let p1 = Pos2::new(c.x + ang.cos() * s * 0.90, c.y + ang.sin() * s * 0.90);
-                painter.line_segment([p0, p1], stroke);
-            }
+            draw_gear_icon(painter, c, s, stroke);
         }
         "sys:taskmgr" => {
             let pts = [
@@ -95,7 +62,7 @@ pub fn draw_action_icon(painter: &Painter, rect: Rect, entry: &AppEntry, selecte
         "sys:control" => {
             for (dx, knob) in [(-s * 0.56, -0.25_f32), (0.0, 0.30_f32), (s * 0.56, -0.40_f32)] {
                 painter.line_segment([c + Vec2::new(dx, -s * 0.78), c + Vec2::new(dx, s * 0.78)], stroke);
-                painter.circle_filled(c + Vec2::new(dx, s * knob), 2.1, glyph_color);
+                painter.circle_filled(c + Vec2::new(dx, s * knob), 1.9, color);
             }
         }
         "sys:security" => {
@@ -131,9 +98,7 @@ pub fn draw_action_icon(painter: &Painter, rect: Rect, entry: &AppEntry, selecte
         }
         _ => match entry.entry_type.as_str() {
             "web" => {
-                painter.circle_stroke(c, s * 0.78, stroke);
-                painter.line_segment([c + Vec2::new(-s * 0.78, 0.0), c + Vec2::new(s * 0.78, 0.0)], stroke);
-                painter.line_segment([c + Vec2::new(0.0, -s * 0.78), c + Vec2::new(0.0, s * 0.78)], stroke);
+                draw_magnifying_glass(painter, c, size * 0.85, color);
             }
             "calculator" => {
                 let body = Rect::from_center_size(c, Vec2::new(s * 1.24, s * 1.56));
@@ -152,10 +117,7 @@ pub fn draw_action_icon(painter: &Painter, rect: Rect, entry: &AppEntry, selecte
                 painter.rect_stroke(clip, CornerRadius::same(1), stroke, egui::StrokeKind::Middle);
             }
             "file" => {
-                let doc = Rect::from_center_size(c, Vec2::new(s * 1.18, s * 1.50));
-                painter.rect_stroke(doc, CornerRadius::same(2), stroke, egui::StrokeKind::Middle);
-                painter.line_segment([c + Vec2::new(-s * 0.32, -s * 0.16), c + Vec2::new(s * 0.32, -s * 0.16)], stroke);
-                painter.line_segment([c + Vec2::new(-s * 0.32, s * 0.24), c + Vec2::new(s * 0.20, s * 0.24)], stroke);
+                draw_doc_icon(painter, c, s, stroke);
             }
             "window" => {
                 let win = Rect::from_center_size(c, Vec2::new(s * 1.50, s * 1.22));
@@ -173,7 +135,7 @@ pub fn draw_action_icon(painter: &Painter, rect: Rect, entry: &AppEntry, selecte
             "color_picker" => {
                 painter.line_segment([c + Vec2::new(-s * 0.56, s * 0.56), c + Vec2::new(s * 0.26, -s * 0.26)], stroke);
                 painter.line_segment([c + Vec2::new(s * 0.0, -s * 0.56), c + Vec2::new(s * 0.56, 0.0)], stroke);
-                painter.circle_filled(c + Vec2::new(s * 0.42, -s * 0.42), 2.2, glyph_color);
+                painter.circle_filled(c + Vec2::new(s * 0.42, -s * 0.42), 2.1, color);
             }
             "action" => {
                 draw_arc(painter, c, s * 0.74, 0.35, 5.65, stroke);
@@ -182,22 +144,32 @@ pub fn draw_action_icon(painter: &Painter, rect: Rect, entry: &AppEntry, selecte
                 painter.line_segment([tip, tip + Vec2::new(0.0, -s * 0.46)], stroke);
             }
             _ => {
-                let letter = entry
-                    .name
-                    .trim()
-                    .chars()
-                    .next()
-                    .map(|ch| ch.to_uppercase().to_string())
-                    .unwrap_or_else(|| "?".to_string());
-                painter.text(
-                    c,
-                    egui::Align2::CENTER_CENTER,
-                    letter,
-                    egui::FontId::proportional(13.0),
-                    glyph_color,
-                );
+                draw_doc_icon(painter, c, s, stroke);
             }
         },
+    }
+}
+
+pub fn draw_gear_icon(painter: &Painter, c: Pos2, s: f32, stroke: Stroke) {
+    painter.circle_stroke(c, s * 0.42, stroke);
+    for i in 0..8 {
+        let ang = (i as f32) * (TAU / 8.0);
+        let p0 = Pos2::new(c.x + ang.cos() * s * 0.60, c.y + ang.sin() * s * 0.60);
+        let p1 = Pos2::new(c.x + ang.cos() * s * 0.90, c.y + ang.sin() * s * 0.90);
+        painter.line_segment([p0, p1], stroke);
+    }
+}
+
+pub fn draw_doc_icon(painter: &Painter, c: Pos2, s: f32, stroke: Stroke) {
+    let pts = [
+        c + Vec2::new(-s * 0.62, -s * 0.80),
+        c + Vec2::new(s * 0.22, -s * 0.80),
+        c + Vec2::new(s * 0.62, -s * 0.40),
+        c + Vec2::new(s * 0.62, s * 0.80),
+        c + Vec2::new(-s * 0.62, s * 0.80),
+    ];
+    for i in 0..pts.len() {
+        painter.line_segment([pts[i], pts[(i + 1) % pts.len()]], stroke);
     }
 }
 

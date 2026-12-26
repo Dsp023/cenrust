@@ -1,3 +1,4 @@
+use crate::theme::Appearance;
 use auto_launch::{AutoLaunch, AutoLaunchBuilder};
 use global_hotkey::hotkey::HotKey;
 use serde::{Deserialize, Serialize};
@@ -7,7 +8,6 @@ use std::path::PathBuf;
 pub const DEFAULT_TOGGLE_HOTKEY: &str = "Alt+Space";
 pub const DEFAULT_CLIPBOARD_HOTKEY: &str = "Alt+V";
 pub const DEFAULT_MAX_RESULTS: usize = 8;
-pub const DEFAULT_THEME: &str = "glass";
 
 pub fn default_excluded_dirs() -> Vec<String> {
     vec![
@@ -37,10 +37,6 @@ fn default_max_results() -> usize {
     DEFAULT_MAX_RESULTS
 }
 
-fn default_theme() -> String {
-    DEFAULT_THEME.to_string()
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct CenrustSettings {
@@ -53,8 +49,8 @@ pub struct CenrustSettings {
     pub hide_on_blur: bool,
     #[serde(default = "default_max_results")]
     pub max_results: usize,
-    #[serde(default = "default_theme")]
-    pub theme: String,
+    #[serde(default)]
+    pub appearance: Appearance,
     pub extra_search_dirs: Vec<String>,
     #[serde(default = "default_excluded_dirs")]
     pub excluded_dirs: Vec<String>,
@@ -68,7 +64,7 @@ impl Default for CenrustSettings {
             launch_at_startup: false,
             hide_on_blur: true,
             max_results: DEFAULT_MAX_RESULTS,
-            theme: default_theme(),
+            appearance: Appearance::System,
             extra_search_dirs: Vec::new(),
             excluded_dirs: default_excluded_dirs(),
         }
@@ -86,9 +82,6 @@ impl CenrustSettings {
             self.clipboard_hotkey = default_clipboard_hotkey();
         }
         self.max_results = self.max_results.clamp(3, 15);
-        if !matches!(self.theme.as_str(), "glass" | "obsidian" | "rust") {
-            self.theme = default_theme();
-        }
         self.extra_search_dirs = self
             .extra_search_dirs
             .iter()
