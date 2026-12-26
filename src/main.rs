@@ -71,17 +71,6 @@ const MENU_ITEM_COUNT: usize = 5;
 const MENU_HEIGHT: f32 = (MENU_ITEM_COUNT as f32) * MENU_ITEM_HEIGHT + MENU_PAD * 2.0;
 const MAX_VISIBLE_HEIGHT: f32 = 560.0;
 
-fn debug_log(msg: &str) {
-    use std::io::Write;
-    use std::sync::OnceLock;
-    static START: OnceLock<Instant> = OnceLock::new();
-    let elapsed = START.get_or_init(Instant::now).elapsed().as_millis();
-    let path = std::env::temp_dir().join("cenrust-settings.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(f, "[{elapsed:>7}ms] {msg}");
-    }
-}
-
 #[derive(Debug, Clone)]
 enum AppEvent {
     ShowLauncher,
@@ -480,8 +469,6 @@ struct CenrustApp {
     visible: bool,
     start_hidden: bool,
     settings_open: Arc<AtomicBool>,
-    settings_first_draw_logged: Arc<AtomicBool>,
-    update_count: u64,
     opened_at: Instant,
     was_focused: bool,
     need_focus_input: bool,
@@ -567,8 +554,6 @@ impl CenrustApp {
             visible: !start_hidden,
             start_hidden,
             settings_open: Arc::new(AtomicBool::new(false)),
-            settings_first_draw_logged: Arc::new(AtomicBool::new(false)),
-            update_count: 0,
             opened_at: Instant::now(),
             was_focused: false,
             need_focus_input: !start_hidden,
@@ -745,7 +730,6 @@ impl CenrustApp {
     }
 
     fn open_settings(&mut self, ctx: &egui::Context) {
-        debug_log("open_settings() called");
         self.visible = false;
         self.confirm_action_id = None;
         self.context_menu = None;
@@ -753,13 +737,15 @@ impl CenrustApp {
         if let Some(hwnd) = self.main_hwnd {
             win_native::park_hwnd(hwnd);
         }
+        let actual_autostart = is_autostart_enabled();
+        self.settings.launch_at_startup = actual_autostart;
+        self.tray_autostart_item.set_checked(actual_autostart);
         if let Ok(mut sv) = self.settings_view.lock() {
             sv.draft = self.settings.clone();
             sv.status_msg = None;
             let snapshot = self.apps.read().map(|g| g.clone()).unwrap_or_default();
             sv.sync_stats(&snapshot);
         }
-        self.settings_first_draw_logged.store(false, Ordering::SeqCst);
         self.settings_open.store(true, Ordering::SeqCst);
         win_native::set_settings_open(true);
         ctx.request_repaint();
@@ -1399,7 +1385,6 @@ impl CenrustApp {
         }
 
         let open_flag = self.settings_open.clone();
-        let first_draw_logged = self.settings_first_draw_logged.clone();
         let view_state = self.settings_view.clone();
         let pending = self.pending_settings_actions.clone();
         let main_ctx = ctx.clone();
@@ -1416,11 +1401,7 @@ impl CenrustApp {
             ViewportId::from_hash_of("cenrust-settings-viewport"),
             builder,
             move |vp_ctx, _class| {
-                if !first_draw_logged.swap(true, Ordering::SeqCst) {
-                    debug_log("settings viewport first draw");
-                }
                 if vp_ctx.input(|i| i.viewport().close_requested()) {
-                    debug_log("settings viewport close_requested");
                     vp_ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                     open_flag.store(false, Ordering::SeqCst);
                     win_native::set_settings_open(false);
@@ -1452,23 +1433,12 @@ impl eframe::App for CenrustApp {
             *slot = Some(ctx.clone());
         }
 
-        self.update_count = self.update_count.wrapping_add(1);
-        let s_open = self.settings_open.load(Ordering::SeqCst);
-        let parked = win_native::is_parked();
-        if s_open || parked || self.update_count <= 5 {
-            debug_log(&format!(
-                "update() #{} visible={} parked={} settings_open={}",
-                self.update_count, self.visible, parked, s_open
-            ));
-        }
-
         let p = resolve_palette(self.settings.appearance);
         self.sync_hwnd_and_vibrancy(frame, ctx, p);
         self.drain_events(ctx);
         self.draw_settings_viewport(ctx);
 
         if win_native::is_parked() && !self.settings_open.load(Ordering::SeqCst) {
-            debug_log("update(): unparking and hiding main hwnd after settings closed");
             win_native::clear_parked();
             if let Some(hwnd) = self.main_hwnd {
                 win_native::hide_hwnd(hwnd);

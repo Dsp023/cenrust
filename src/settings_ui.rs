@@ -419,8 +419,15 @@ pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) ->
                                                                 .stroke(Stroke::NONE)
                                                                 .corner_radius(CornerRadius::same(5))
                                                                 .min_size(Vec2::new(62.0, 26.0));
-                                                                if ui.add(btn).clicked() {
+                                                                if ui.add(btn).clicked()
+                                                                    && !selected
+                                                                {
                                                                     state.draft.appearance = mode;
+                                                                    actions.push(
+                                                                        SettingsAction::Save(
+                                                                            state.draft.clone(),
+                                                                        ),
+                                                                    );
                                                                 }
                                                             }
                                                         });
@@ -437,12 +444,18 @@ pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) ->
                                             "Start quietly in the system tray on sign-in",
                                             true,
                                             |ui| {
-                                                switch(
+                                                if switch(
                                                     ui,
                                                     &mut state.draft.launch_at_startup,
                                                     sp.orange,
                                                     sp.switch_off,
-                                                );
+                                                )
+                                                .changed()
+                                                {
+                                                    actions.push(SettingsAction::Save(
+                                                        state.draft.clone(),
+                                                    ));
+                                                }
                                             },
                                         );
 
@@ -453,12 +466,18 @@ pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) ->
                                             "Dismiss launcher when switching apps",
                                             true,
                                             |ui| {
-                                                switch(
+                                                if switch(
                                                     ui,
                                                     &mut state.draft.hide_on_blur,
                                                     sp.orange,
                                                     sp.switch_off,
-                                                );
+                                                )
+                                                .changed()
+                                                {
+                                                    actions.push(SettingsAction::Save(
+                                                        state.draft.clone(),
+                                                    ));
+                                                }
                                             },
                                         );
 
@@ -486,7 +505,7 @@ pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) ->
                                                         sp.orange;
                                                     ui.visuals_mut().widgets.active.bg_fill =
                                                         sp.orange;
-                                                    ui.add(
+                                                    let s_resp = ui.add(
                                                         egui::Slider::new(
                                                             &mut state.draft.max_results,
                                                             3..=15,
@@ -494,6 +513,14 @@ pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) ->
                                                         .trailing_fill(true)
                                                         .show_value(false),
                                                     );
+                                                    if s_resp.drag_stopped()
+                                                        || (s_resp.changed()
+                                                            && !ctx.input(|i| i.pointer.any_down()))
+                                                    {
+                                                        actions.push(SettingsAction::Save(
+                                                            state.draft.clone(),
+                                                        ));
+                                                    }
                                                 });
                                             },
                                         );
@@ -542,8 +569,15 @@ pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) ->
                                                                 .stroke(Stroke::NONE)
                                                                 .corner_radius(CornerRadius::same(5))
                                                                 .min_size(Vec2::new(82.0, 26.0));
-                                                                if ui.add(btn).clicked() {
+                                                                if ui.add(btn).clicked()
+                                                                    && !selected
+                                                                {
                                                                     state.draft.file_manager = fm;
+                                                                    actions.push(
+                                                                        SettingsAction::Save(
+                                                                            state.draft.clone(),
+                                                                        ),
+                                                                    );
                                                                 }
                                                             }
                                                         });
@@ -615,6 +649,9 @@ pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) ->
                                                                     picked.clone();
                                                                 state.draft.rustyfiles_path =
                                                                     Some(picked);
+                                                                actions.push(SettingsAction::Save(
+                                                                    state.draft.clone(),
+                                                                ));
                                                             }
                                                         }
                                                     });
@@ -1075,9 +1112,11 @@ pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) ->
                                     ui.label(RichText::new(text).color(col).size(12.5));
                                 } else {
                                     ui.label(
-                                        RichText::new("Changes apply when saved")
-                                            .color(sp.muted)
-                                            .size(12.5),
+                                        RichText::new(
+                                            "Toggles apply immediately · Save for text fields",
+                                        )
+                                        .color(sp.muted)
+                                        .size(12.5),
                                     );
                                 }
                                 ui.with_layout(
