@@ -478,6 +478,7 @@ struct CenrustApp {
     main_hwnd: Option<isize>,
     last_is_dark: Option<bool>,
     visible: bool,
+    start_hidden: bool,
     settings_open: Arc<AtomicBool>,
     settings_first_draw_logged: Arc<AtomicBool>,
     update_count: u64,
@@ -517,6 +518,7 @@ impl CenrustApp {
         ctx_slot: Arc<Mutex<Option<egui::Context>>>,
         shared_hwnd: Arc<AtomicIsize>,
         startup_warning: Option<String>,
+        start_hidden: bool,
     ) -> Self {
         let apps = Arc::new(RwLock::new(Vec::new()));
         let usage = UsageTracker::load();
@@ -562,13 +564,14 @@ impl CenrustApp {
             shared_hwnd,
             main_hwnd: None,
             last_is_dark: None,
-            visible: true,
+            visible: !start_hidden,
+            start_hidden,
             settings_open: Arc::new(AtomicBool::new(false)),
             settings_first_draw_logged: Arc::new(AtomicBool::new(false)),
             update_count: 0,
             opened_at: Instant::now(),
             was_focused: false,
-            need_focus_input: true,
+            need_focus_input: !start_hidden,
             select_all_on_focus: true,
             query: String::new(),
             results: Vec::new(),
@@ -600,7 +603,17 @@ impl CenrustApp {
                     self.main_hwnd = Some(raw_hwnd);
                     self.shared_hwnd.store(raw_hwnd, Ordering::SeqCst);
                     self.opened_at = Instant::now();
-                    win_native::show_and_center_hwnd(raw_hwnd, WINDOW_WIDTH, ctx.pixels_per_point());
+                    if self.start_hidden {
+                        self.start_hidden = false;
+                        self.visible = false;
+                        win_native::hide_hwnd(raw_hwnd);
+                    } else {
+                        win_native::show_and_center_hwnd(
+                            raw_hwnd,
+                            WINDOW_WIDTH,
+                            ctx.pixels_per_point(),
+                        );
+                    }
                 }
 
                 if self.last_is_dark != Some(p.is_dark) {
@@ -1048,12 +1061,21 @@ impl CenrustApp {
                 },
                 AppEvent::ToggleAutostart => {
                     let next_val = !is_autostart_enabled();
-                    if set_autostart_enabled(next_val).is_ok() {
-                        self.tray_autostart_item.set_checked(next_val);
-                        self.settings.launch_at_startup = next_val;
-                        let _ = save_settings_to_disk(&self.settings);
-                        if let Ok(mut sv) = self.settings_view.lock() {
-                            sv.draft.launch_at_startup = next_val;
+                    match set_autostart_enabled(next_val) {
+                        Ok(()) => {
+                            self.tray_autostart_item.set_checked(next_val);
+                            self.settings.launch_at_startup = next_val;
+                            let _ = save_settings_to_disk(&self.settings);
+                            if let Ok(mut sv) = self.settings_view.lock() {
+                                sv.draft.launch_at_startup = next_val;
+                                sv.status_msg = None;
+                            }
+                        }
+                        Err(err) => {
+                            self.set_toast(true, err.clone(), 5);
+                            if let Ok(mut sv) = self.settings_view.lock() {
+                                sv.status_msg = Some((true, err));
+                            }
                         }
                     }
                 }
@@ -2115,6 +2137,7 @@ fn main() -> eframe::Result<()> {
         None => return Ok(()),
     };
 
+    let start_hidden = std::env::args().any(|a| a == "--startup" || a == "--hidden");
     let mut initial_settings = load_settings();
     initial_settings.launch_at_startup = is_autostart_enabled();
     let elevated = is_process_elevated();
@@ -2350,6 +2373,10 @@ fn main() -> eframe::Result<()> {
         .with_taskbar(false)
         .with_resizable(false);
 
+    if start_hidden {
+        viewport = viewport.with_position([-32000.0, -32000.0]);
+    }
+
     if let Some(icon) = viewport_icon {
         viewport = viewport.with_icon(icon);
     }
@@ -2379,6 +2406,7 @@ fn main() -> eframe::Result<()> {
                 ctx_slot,
                 shared_hwnd,
                 startup_warning,
+                start_hidden,
             )))
         }),
     )

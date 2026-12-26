@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Fixed
+- Fixed Windows sign-in startup by switching `auto-launch` to `WindowsEnableMode::CurrentUser`, adding silent `--startup` / `--hidden` tray launch, and surfacing tray autostart errors instead of silently ignoring them.
 - Consumed `Ctrl+K` / `Command+K` before `egui::TextEdit` so pressing it toggles the actions menu without deleting text after the cursor (`4900390`).
 - Made the `Ctrl K` label on the selected row clickable (`4900390`).
 

@@ -1,5 +1,5 @@
 use crate::theme::Appearance;
-use auto_launch::{AutoLaunch, AutoLaunchBuilder};
+use auto_launch::{AutoLaunch, AutoLaunchBuilder, WindowsEnableMode};
 use global_hotkey::hotkey::HotKey;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -177,6 +177,8 @@ pub fn build_auto_launch() -> Option<AutoLaunch> {
     AutoLaunchBuilder::new()
         .set_app_name("Cenrust")
         .set_app_path(exe_str)
+        .set_args(&["--startup"])
+        .set_windows_enable_mode(WindowsEnableMode::CurrentUser)
         .build()
         .ok()
 }
