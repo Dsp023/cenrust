@@ -1475,15 +1475,17 @@ impl eframe::App for CenrustApp {
         }
 
         if self.visible {
-            let (down, up, enter, ctrl_enter, escape, ctrl_k) = ctx.input(|i| {
+            let (down, up, enter, ctrl_enter, escape, ctrl_k) = ctx.input_mut(|i| {
                 let ctrl = i.modifiers.ctrl || i.modifiers.command;
+                let ctrl_k = i.consume_key(egui::Modifiers::CTRL, Key::K)
+                    || i.consume_key(egui::Modifiers::COMMAND, Key::K);
                 (
                     i.key_pressed(Key::ArrowDown) || (ctrl && i.key_pressed(Key::N)),
                     i.key_pressed(Key::ArrowUp) || (ctrl && i.key_pressed(Key::P)),
                     i.key_pressed(Key::Enter) && !ctrl,
                     i.key_pressed(Key::Enter) && ctrl,
                     i.key_pressed(Key::Escape),
-                    ctrl && i.key_pressed(Key::K),
+                    ctrl_k,
                 )
             });
 
@@ -1679,6 +1681,7 @@ impl eframe::App for CenrustApp {
 
                     let mut clicked_index: Option<usize> = None;
                     let mut right_clicked: Option<(usize, Pos2)> = None;
+                    let mut menu_hint_clicked: Option<usize> = None;
 
                     ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -1801,12 +1804,32 @@ impl eframe::App for CenrustApp {
                                         FontId::proportional(15.0)
                                     };
                                     let hint_w = if is_selected && !is_confirming {
+                                        let hit_rect = Rect::from_min_max(
+                                            Pos2::new(row_rect.right() - 56.0, row_rect.top()),
+                                            row_rect.max,
+                                        );
+                                        let hint_hovered = ctx.input(|i| {
+                                            i.pointer
+                                                .hover_pos()
+                                                .is_some_and(|pos| hit_rect.contains(pos))
+                                        });
+                                        if hint_hovered && self.context_menu.is_none() {
+                                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                            if resp.clicked() {
+                                                menu_hint_clicked = Some(idx);
+                                                clicked_index = None;
+                                            }
+                                        }
                                         let r = rp.text(
                                             Pos2::new(row_rect.right() - 14.0, row_rect.center().y),
                                             Align2::RIGHT_CENTER,
                                             "Ctrl K",
                                             FontId::proportional(11.5),
-                                            p.text_muted,
+                                            if hint_hovered {
+                                                p.text_primary
+                                            } else {
+                                                p.text_muted
+                                            },
                                         );
                                         r.width() + 12.0
                                     } else {
@@ -1874,7 +1897,18 @@ impl eframe::App for CenrustApp {
                             });
                     });
 
-                    if let Some((idx, pos)) = right_clicked {
+                    if let Some(idx) = menu_hint_clicked {
+                        self.selected_index = idx;
+                        if let Some(entry) = self.results.get(idx).cloned() {
+                            self.context_menu = Some(ContextMenuState {
+                                entry,
+                                pos: Pos2::ZERO,
+                                selected: 0,
+                                anchor_bottom_right: true,
+                                pending_confirm: false,
+                            });
+                        }
+                    } else if let Some((idx, pos)) = right_clicked {
                         self.selected_index = idx;
                         if let Some(entry) = self.results.get(idx).cloned() {
                             self.context_menu = Some(ContextMenuState {
