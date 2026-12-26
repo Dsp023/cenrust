@@ -24,6 +24,22 @@
         "resizable": false,
         "visible": false,
         "shadow": false
+      },
+      {
+        "label": "settings",
+        "title": "Cenrust Settings",
+        "url": "index.html?window=settings",
+        "width": 640,
+        "height": 520,
+        "minWidth": 560,
+        "minHeight": 460,
+        "center": true,
+        "decorations": true,
+        "transparent": false,
+        "alwaysOnTop": false,
+        "skipTaskbar": false,
+        "resizable": true,
+        "visible": false
       }
     ],
     "security": {
@@ -33,6 +49,8 @@
   "bundle": {
     "active": true,
     "targets": ["nsis", "msi"],
+    "publisher": "Cenrust",
+    "shortDescription": "Fast, lightweight Spotlight-style application launcher for Windows 11",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

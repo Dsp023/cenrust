@@ -1,5 +1,6 @@
 use crate::clipboard_history::ClipboardHistory;
 use crate::icons::{get_or_extract_icon, ComGuard};
+use crate::settings::{ActiveShortcuts, CenrustSettings, TrayAutostartItem};
 use crate::usage::UsageTracker;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -23,6 +24,9 @@ pub struct AppState {
     pub apps: Arc<RwLock<Vec<AppEntry>>>,
     pub usage: UsageTracker,
     pub clipboard: ClipboardHistory,
+    pub settings: Arc<RwLock<CenrustSettings>>,
+    pub active_shortcuts: Arc<RwLock<ActiveShortcuts>>,
+    pub tray_autostart: TrayAutostartItem,
 }
 
 const EXCLUDED_KEYWORDS: &[&str] = &[

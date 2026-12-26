@@ -2,21 +2,58 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
-
-interface AppEntry {
-  id: string;
-  name: string;
-  subtitle: string;
-  launch_target: string;
-  entry_type: string;
-  icon_base64: string | null;
-}
+import type { AppEntry, CenrustSettings, ThemeName } from "./types";
 
 const appWindow = getCurrentWindow();
 const WINDOW_WIDTH = 680;
 const EMPTY_HEIGHT = 64;
 const ROW_STRIDE = 52;
 const LIST_PADDING = 12;
+const MAX_WINDOW_HEIGHT = 560;
+
+const THEME_STYLES: Record<
+  ThemeName,
+  {
+    shell: string;
+    divider: string;
+    selectedRow: string;
+    hoverRow: string;
+    badge: string;
+    searchIcon: string;
+    accentText: string;
+  }
+> = {
+  obsidian: {
+    shell:
+      "bg-[#141416]/95 backdrop-blur-xl border border-white/10 shadow-[0_24px_64px_rgba(0,0,0,0.65)]",
+    divider: "border-white/10",
+    selectedRow: "bg-white/10 border border-white/10",
+    hoverRow: "border border-transparent hover:bg-white/5",
+    badge: "text-zinc-400 bg-white/5 border border-white/10",
+    searchIcon: "text-zinc-400",
+    accentText: "text-zinc-100",
+  },
+  glass: {
+    shell:
+      "bg-[#111827]/72 backdrop-blur-2xl border border-sky-200/20 shadow-[0_24px_64px_rgba(0,0,0,0.55)]",
+    divider: "border-sky-100/15",
+    selectedRow: "bg-sky-300/15 border border-sky-200/25",
+    hoverRow: "border border-transparent hover:bg-white/8",
+    badge: "text-sky-100/80 bg-sky-200/10 border border-sky-200/20",
+    searchIcon: "text-sky-200/75",
+    accentText: "text-white",
+  },
+  rust: {
+    shell:
+      "bg-[#191311]/95 backdrop-blur-xl border border-orange-400/20 shadow-[0_24px_64px_rgba(0,0,0,0.7)]",
+    divider: "border-orange-300/15",
+    selectedRow: "bg-orange-500/18 border border-orange-400/30",
+    hoverRow: "border border-transparent hover:bg-orange-400/8",
+    badge: "text-orange-200/85 bg-orange-500/10 border border-orange-400/25",
+    searchIcon: "text-orange-300/80",
+    accentText: "text-orange-50",
+  },
+};
 
 const MONOGRAM_GRADIENTS = [
   "from-sky-500/80 to-indigo-600/80",
@@ -62,7 +99,7 @@ function getActionHint(entry: AppEntry, isConfirming: boolean): string {
     case "web":
       return "Search ↵";
     case "action":
-      return "Reindex ↵";
+      return entry.launch_target === "settings" ? "Configure ↵" : "Reindex ↵";
     case "file":
       return "Open ↵ · Reveal ^↵";
     case "system_action":
@@ -119,8 +156,15 @@ function SystemSvgIcon({ id }: { id: string }) {
         </div>
       );
     case "sys:settings":
+    case "sys:cenrust-settings":
       return (
-        <div className="w-7 h-7 rounded-md bg-zinc-500/25 border border-zinc-400/30 text-zinc-200 flex items-center justify-center shrink-0">
+        <div
+          className={`w-7 h-7 rounded-md flex items-center justify-center shrink-0 ${
+            id === "sys:cenrust-settings"
+              ? "bg-orange-500/20 border border-orange-400/30 text-orange-300"
+              : "bg-zinc-500/25 border border-zinc-400/30 text-zinc-200"
+          }`}
+        >
           <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
             <circle cx="12" cy="12" r="3" />
             <path
@@ -175,7 +219,8 @@ function EntryIcon({ entry }: { entry: AppEntry }) {
   if (
     entry.entry_type === "system_action" ||
     entry.entry_type === "system_action_confirm" ||
-    entry.entry_type === "system_shortcut"
+    entry.entry_type === "system_shortcut" ||
+    entry.id === "sys:cenrust-settings"
   ) {
     const icon = SystemSvgIcon({ id: entry.id });
     if (icon) return icon;
@@ -281,14 +326,19 @@ function App() {
   const [results, setResults] = useState<AppEntry[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [confirmActionId, setConfirmActionId] = useState<string | null>(null);
+  const [theme, setTheme] = useState<ThemeName>("obsidian");
 
   const inputRef = useRef<HTMLInputElement>(null);
+  const rowRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const openedAtRef = useRef<number>(0);
   const searchSeqRef = useRef<number>(0);
   const lastHeightRef = useRef<number>(0);
   const queryRef = useRef<string>("");
+  const hideOnBlurRef = useRef<boolean>(true);
 
   queryRef.current = query;
+
+  const palette = THEME_STYLES[theme] ?? THEME_STYLES.obsidian;
 
   const hideWindow = useCallback(async () => {
     setConfirmActionId(null);
@@ -300,8 +350,9 @@ function App() {
   }, []);
 
   const resizeForResults = useCallback(async (count: number) => {
-    const targetHeight =
+    const rawHeight =
       count === 0 ? EMPTY_HEIGHT : EMPTY_HEIGHT + count * ROW_STRIDE + LIST_PADDING;
+    const targetHeight = Math.min(rawHeight, MAX_WINDOW_HEIGHT);
     if (lastHeightRef.current === targetHeight) return;
     lastHeightRef.current = targetHeight;
     try {
@@ -331,6 +382,15 @@ function App() {
       setSelectedIndex(0);
     }
   }, []);
+
+  const applySettingsSnapshot = useCallback(
+    (cfg: CenrustSettings) => {
+      hideOnBlurRef.current = cfg.hide_on_blur;
+      setTheme(cfg.theme === "glass" || cfg.theme === "rust" ? cfg.theme : "obsidian");
+      void runSearch(queryRef.current, true);
+    },
+    [runSearch]
+  );
 
   const activateEntry = useCallback(
     async (entry: AppEntry | undefined, ctrlPressed = false) => {
@@ -373,6 +433,8 @@ function App() {
             if (entry.launch_target === "reindex") {
               await invoke("reindex_apps");
               await hideWindow();
+            } else if (entry.launch_target === "settings") {
+              await invoke("open_settings_window");
             }
             return;
           default:
@@ -395,6 +457,10 @@ function App() {
   }, [results.length, resizeForResults]);
 
   useEffect(() => {
+    rowRefs.current[selectedIndex]?.scrollIntoView({ block: "nearest" });
+  }, [selectedIndex]);
+
+  useEffect(() => {
     const focusInput = (selectAll = true) => {
       requestAnimationFrame(() => {
         const input = inputRef.current;
@@ -408,6 +474,10 @@ function App() {
         }
       });
     };
+
+    void invoke<CenrustSettings>("get_settings")
+      .then(applySettingsSnapshot)
+      .catch((err) => console.error("Failed to load settings:", err));
 
     const unlistenOpened = listen("cenrust://opened", () => {
       openedAtRef.current = Date.now();
@@ -430,7 +500,12 @@ function App() {
       void runSearch(queryRef.current, true);
     });
 
+    const unlistenSettings = listen<CenrustSettings>("cenrust://settings-changed", (event) => {
+      applySettingsSnapshot(event.payload);
+    });
+
     const unlistenBlur = appWindow.listen("tauri://blur", () => {
+      if (!hideOnBlurRef.current) return;
       if (Date.now() - openedAtRef.current < 150) return;
       void hideWindow();
     });
@@ -441,9 +516,10 @@ function App() {
       void unlistenOpened.then((fn) => fn());
       void unlistenClipboard.then((fn) => fn());
       void unlistenIcons.then((fn) => fn());
+      void unlistenSettings.then((fn) => fn());
       void unlistenBlur.then((fn) => fn());
     };
-  }, [hideWindow, runSearch]);
+  }, [applySettingsSnapshot, hideWindow, runSearch]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "ArrowDown" || (e.ctrlKey && e.key.toLowerCase() === "n")) {
@@ -487,14 +563,16 @@ function App() {
 
   return (
     <main className="w-screen h-screen bg-transparent overflow-hidden">
-      <div className="w-full max-w-[680px] mx-auto bg-[#141416]/95 backdrop-blur-xl border border-white/10 rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.65)] overflow-hidden">
+      <div
+        className={`w-full max-w-[680px] mx-auto rounded-2xl overflow-hidden ${palette.shell}`}
+      >
         <div
           className={`h-14 px-4 flex items-center gap-3 ${
-            results.length > 0 ? "border-b border-white/10" : ""
+            results.length > 0 ? `border-b ${palette.divider}` : ""
           }`}
         >
           <svg
-            className="w-5 h-5 text-zinc-400 shrink-0"
+            className={`w-5 h-5 shrink-0 ${palette.searchIcon}`}
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
@@ -517,16 +595,20 @@ function App() {
             autoFocus
             spellCheck={false}
             autoComplete="off"
-            className="w-full border-0 text-[17px] text-zinc-100 placeholder-zinc-500 outline-none bg-transparent"
+            className={`w-full border-0 text-[17px] placeholder-zinc-500 outline-none bg-transparent ${palette.accentText}`}
           />
 
-          <kbd className="text-[11px] font-medium text-zinc-400 bg-white/5 border border-white/10 rounded-md px-1.5 py-0.5 shrink-0">
+          <kbd className={`text-[11px] font-medium rounded-md px-1.5 py-0.5 shrink-0 ${palette.badge}`}>
             {query.length > 0 ? "ESC" : "Cenrust"}
           </kbd>
         </div>
 
         {results.length > 0 && (
-          <div className="py-1" role="listbox" aria-label="Search results">
+          <div
+            className="py-1 max-h-[496px] overflow-y-auto"
+            role="listbox"
+            aria-label="Search results"
+          >
             {results.map((entry, index) => {
               const isSelected = index === selectedIndex;
               const isConfirming = confirmActionId === entry.id;
@@ -535,8 +617,8 @@ function App() {
               const rowStyle = isConfirming
                 ? "bg-red-500/20 border border-red-400/40"
                 : isSelected
-                ? "bg-white/10 border border-white/10"
-                : "border border-transparent hover:bg-white/5";
+                ? palette.selectedRow
+                : palette.hoverRow;
 
               const titleText = isConfirming ? `Confirm ${entry.name}?` : entry.name;
               const subtitleText = isConfirming
@@ -546,6 +628,9 @@ function App() {
               return (
                 <button
                   key={entry.id}
+                  ref={(el) => {
+                    rowRefs.current[index] = el;
+                  }}
                   type="button"
                   role="option"
                   aria-selected={isSelected}
@@ -568,7 +653,7 @@ function App() {
                             ? "text-red-200"
                             : entry.entry_type === "calculator"
                             ? "text-emerald-300"
-                            : "text-zinc-100"
+                            : palette.accentText
                         }`}
                       >
                         {titleText}

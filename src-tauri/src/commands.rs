@@ -1,13 +1,29 @@
 use crate::files::{reveal_in_explorer as reveal_path_in_explorer, search_files_sync};
+use crate::icons::{clear_cached_icons, count_cached_icons};
 use crate::indexer::{spawn_background_index, AppEntry, AppState};
+use crate::settings::{
+    config_dir, config_file_path, local_cache_dir, parse_shortcut, save_settings_to_disk,
+    CenrustSettings,
+};
 use crate::system_actions::{execute_system_action, BUILTIN_ACTIONS};
 use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher;
+use serde::Serialize;
 use std::collections::HashSet;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_autostart::ManagerExt as AutostartExt;
 use tauri_plugin_clipboard_manager::ClipboardExt;
+use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
-const MAX_RESULTS: usize = 8;
+#[derive(Debug, Clone, Serialize)]
+pub struct AppInfo {
+    pub version: String,
+    pub config_dir: String,
+    pub config_path: String,
+    pub cache_dir: String,
+    pub app_count: usize,
+    pub icon_cache_count: usize,
+}
 
 fn is_word_boundary_prefix(text_lower: &str, query_lower: &str) -> bool {
     text_lower
@@ -180,9 +196,19 @@ fn strip_clipboard_prefix(trimmed: &str) -> Option<&str> {
     None
 }
 
+fn current_settings(state: &State<'_, AppState>) -> CenrustSettings {
+    state
+        .settings
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
 #[tauri::command]
 pub async fn search_apps(query: String, state: State<'_, AppState>) -> Result<Vec<AppEntry>, String> {
     let trimmed = query.trim().to_string();
+    let cfg = current_settings(&state);
+    let max_results = cfg.max_results.clamp(3, 15);
 
     // `> <command>` prefix: run in Windows Terminal / PowerShell.
     if let Some(rest) = trimmed.strip_prefix('>') {
@@ -225,15 +251,19 @@ pub async fn search_apps(query: String, state: State<'_, AppState>) -> Result<Ve
 
     // `cb` / `cb <filter>` prefix: clipboard history.
     if let Some(filter) = strip_clipboard_prefix(&trimmed) {
-        return Ok(state.clipboard.search(filter, MAX_RESULTS));
+        return Ok(state.clipboard.search(filter, max_results));
     }
 
     // `f <query>` / `file <query>` prefix: quick file search (run off main thread).
     if let Some(file_query) = strip_file_prefix(&trimmed) {
         let q = file_query.to_string();
-        return tauri::async_runtime::spawn_blocking(move || search_files_sync(&q))
-            .await
-            .map_err(|err| format!("File search task failed: {err}"));
+        let extra = cfg.extra_search_dirs;
+        let excluded = cfg.excluded_dirs;
+        return tauri::async_runtime::spawn_blocking(move || {
+            search_files_sync(&q, &extra, &excluded, max_results)
+        })
+        .await
+        .map_err(|err| format!("File search task failed: {err}"));
     }
 
     let apps_snapshot = state
@@ -256,7 +286,7 @@ pub async fn search_apps(query: String, state: State<'_, AppState>) -> Result<Ve
 
         return Ok(indexed
             .into_iter()
-            .take(MAX_RESULTS)
+            .take(max_results)
             .map(|(_, _, entry)| entry)
             .collect());
     }
@@ -289,7 +319,7 @@ pub async fn search_apps(query: String, state: State<'_, AppState>) -> Result<Ve
     }
 
     // Reserve one slot at the bottom for the Google fallback item.
-    let match_slots = MAX_RESULTS.saturating_sub(fixed_top.len() + 1);
+    let match_slots = max_results.saturating_sub(fixed_top.len() + 1);
 
     let matcher = SkimMatcherV2::default();
     let mut scored: Vec<(i64, AppEntry)> = Vec::new();
@@ -312,7 +342,7 @@ pub async fn search_apps(query: String, state: State<'_, AppState>) -> Result<Ve
         }
     }
 
-    // Score indexed Start Menu & UWP applications with usage-frequency boost.
+    // Score indexed Start Menu, App Paths & UWP applications with usage-frequency boost.
     for entry in apps_snapshot {
         let lower_name = entry.name.to_lowercase();
         if seen_names.contains(&lower_name) {
@@ -482,4 +512,176 @@ pub fn run_shell_command(command: String, app: AppHandle) -> Result<(), String> 
 #[tauri::command]
 pub fn reindex_apps(state: State<'_, AppState>, app: AppHandle) {
     spawn_background_index(state.apps.clone(), Some(app));
+}
+
+#[tauri::command]
+pub fn get_settings(state: State<'_, AppState>, app: AppHandle) -> CenrustSettings {
+    let mut cfg = current_settings(&state);
+    if let Ok(enabled) = app.autolaunch().is_enabled() {
+        cfg.launch_at_startup = enabled;
+    }
+    cfg
+}
+
+fn apply_settings(
+    mut next: CenrustSettings,
+    state: &State<'_, AppState>,
+    app: &AppHandle,
+) -> Result<CenrustSettings, String> {
+    next.sanitize();
+
+    let new_toggle = parse_shortcut(&next.toggle_hotkey, "Toggle hotkey")?;
+    let new_clipboard = parse_shortcut(&next.clipboard_hotkey, "Clipboard hotkey")?;
+
+    if new_toggle == new_clipboard {
+        return Err("Toggle hotkey and Clipboard hotkey must be different.".to_string());
+    }
+
+    // Re-register global shortcuts safely with rollback if a key is already taken.
+    let (old_toggle, old_clipboard) = {
+        let guard = state
+            .active_shortcuts
+            .read()
+            .map_err(|_| "Internal shortcut state error".to_string())?;
+        (guard.toggle, guard.clipboard)
+    };
+
+    let gs = app.global_shortcut();
+
+    let toggle_changed = old_toggle != Some(new_toggle);
+    let clipboard_changed = old_clipboard != Some(new_clipboard);
+
+    if toggle_changed {
+        if let Some(prev) = old_toggle {
+            let _ = gs.unregister(prev);
+        }
+        if let Err(err) = gs.register(new_toggle) {
+            if let Some(prev) = old_toggle {
+                let _ = gs.register(prev);
+            }
+            return Err(format!(
+                "Could not register Toggle hotkey '{}' — it may already be in use by another app. ({err})",
+                next.toggle_hotkey
+            ));
+        }
+    }
+
+    if clipboard_changed {
+        if let Some(prev) = old_clipboard {
+            let _ = gs.unregister(prev);
+        }
+        if let Err(err) = gs.register(new_clipboard) {
+            // Roll back both shortcuts so state stays consistent.
+            if let Some(prev) = old_clipboard {
+                let _ = gs.register(prev);
+            }
+            if toggle_changed {
+                let _ = gs.unregister(new_toggle);
+                if let Some(prev) = old_toggle {
+                    let _ = gs.register(prev);
+                }
+            }
+            return Err(format!(
+                "Could not register Clipboard hotkey '{}' — it may already be in use by another app. ({err})",
+                next.clipboard_hotkey
+            ));
+        }
+    }
+
+    // Sync autostart with Windows login registry.
+    let autolaunch = app.autolaunch();
+    let autostart_res = if next.launch_at_startup {
+        autolaunch.enable()
+    } else {
+        autolaunch.disable()
+    };
+    if let Err(err) = autostart_res {
+        return Err(format!("Failed to update Windows startup setting: {err}"));
+    }
+
+    // Update tray checkmark.
+    if let Ok(guard) = state.tray_autostart.0.read() {
+        if let Some(ref item) = *guard {
+            let _ = item.set_checked(next.launch_at_startup);
+        }
+    }
+
+    save_settings_to_disk(&next)?;
+
+    if let Ok(mut guard) = state.active_shortcuts.write() {
+        guard.toggle = Some(new_toggle);
+        guard.clipboard = Some(new_clipboard);
+    }
+
+    if let Ok(mut guard) = state.settings.write() {
+        *guard = next.clone();
+    }
+
+    let _ = app.emit("cenrust://settings-changed", next.clone());
+    Ok(next)
+}
+
+#[tauri::command]
+pub fn save_settings(
+    new_settings: CenrustSettings,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<CenrustSettings, String> {
+    apply_settings(new_settings, &state, &app)
+}
+
+#[tauri::command]
+pub fn reset_settings(
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<CenrustSettings, String> {
+    apply_settings(CenrustSettings::default(), &state, &app)
+}
+
+#[tauri::command]
+pub fn clear_icon_cache(state: State<'_, AppState>, app: AppHandle) -> Result<usize, String> {
+    let removed = clear_cached_icons()?;
+    if let Ok(mut guard) = state.apps.write() {
+        for entry in guard.iter_mut() {
+            entry.icon_base64 = None;
+        }
+    }
+    spawn_background_index(state.apps.clone(), Some(app));
+    Ok(removed)
+}
+
+#[tauri::command]
+pub fn clear_usage_stats(state: State<'_, AppState>) -> Result<(), String> {
+    state.usage.clear();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_settings_window(app: AppHandle) {
+    crate::open_settings_window(&app);
+}
+
+#[tauri::command]
+pub fn open_data_folder() -> Result<(), String> {
+    let dir = config_dir().ok_or_else(|| "Could not resolve %APPDATA%\\cenrust".to_string())?;
+    launch_detached(&dir.to_string_lossy())
+}
+
+#[tauri::command]
+pub fn get_app_info(state: State<'_, AppState>, app: AppHandle) -> AppInfo {
+    let app_count = state.apps.read().map(|g| g.len()).unwrap_or(0);
+    AppInfo {
+        version: app.package_info().version.to_string(),
+        config_dir: config_dir()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default(),
+        config_path: config_file_path()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default(),
+        cache_dir: local_cache_dir()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default(),
+        app_count,
+        icon_cache_count: count_cached_icons(),
+    }
 }

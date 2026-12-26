@@ -2,20 +2,26 @@ use crate::indexer::AppEntry;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
-const MAX_FILE_RESULTS: usize = 8;
-const MAX_SCANNED_ENTRIES: usize = 8_000;
-const SKIP_DIRS: &[&str] = &["node_modules", ".git", "target", ".next", "dist", "build", "__pycache__"];
+const MAX_SCANNED_ENTRIES: usize = 10_000;
 
-fn user_search_roots() -> Vec<PathBuf> {
-    let Some(profile) = std::env::var_os("USERPROFILE") else {
-        return Vec::new();
-    };
-    let base = PathBuf::from(profile);
-    ["Desktop", "Documents", "Downloads"]
-        .iter()
-        .map(|folder| base.join(folder))
-        .filter(|path| path.exists())
-        .collect()
+fn user_search_roots(extra_dirs: &[String]) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        let base = PathBuf::from(profile);
+        for folder in ["Desktop", "Documents", "Downloads"] {
+            let p = base.join(folder);
+            if p.exists() {
+                roots.push(p);
+            }
+        }
+    }
+    for extra in extra_dirs {
+        let p = PathBuf::from(extra);
+        if p.exists() && !roots.iter().any(|existing| existing == &p) {
+            roots.push(p);
+        }
+    }
+    roots
 }
 
 fn path_to_entry(path: &Path) -> Option<AppEntry> {
@@ -37,14 +43,14 @@ fn path_to_entry(path: &Path) -> Option<AppEntry> {
 }
 
 #[cfg(windows)]
-fn search_with_everything(query: &str) -> Option<Vec<AppEntry>> {
+fn search_with_everything(query: &str, max_results: usize) -> Option<Vec<AppEntry>> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     let output = Command::new("es.exe")
-        .args(["-n", &MAX_FILE_RESULTS.to_string(), query])
+        .args(["-n", &max_results.to_string(), query])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .ok()?;
@@ -58,7 +64,7 @@ fn search_with_everything(query: &str) -> Option<Vec<AppEntry>> {
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .filter_map(|line| path_to_entry(Path::new(line)))
-        .take(MAX_FILE_RESULTS)
+        .take(max_results)
         .collect();
 
     if entries.is_empty() {
@@ -69,28 +75,36 @@ fn search_with_everything(query: &str) -> Option<Vec<AppEntry>> {
 }
 
 #[cfg(not(windows))]
-fn search_with_everything(_query: &str) -> Option<Vec<AppEntry>> {
+fn search_with_everything(_query: &str, _max_results: usize) -> Option<Vec<AppEntry>> {
     None
 }
 
-fn should_skip_dir(path: &Path) -> bool {
+fn should_skip_dir(path: &Path, excluded_dirs: &[String]) -> bool {
     path.file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|name| SKIP_DIRS.iter().any(|skip| name.eq_ignore_ascii_case(skip)))
+        .is_some_and(|name| excluded_dirs.iter().any(|skip| name.eq_ignore_ascii_case(skip)))
 }
 
-fn search_user_folders(query: &str) -> Vec<AppEntry> {
+fn search_user_folders(
+    query: &str,
+    extra_dirs: &[String],
+    excluded_dirs: &[String],
+    max_results: usize,
+) -> Vec<AppEntry> {
     let query_lower = query.to_lowercase();
     let mut matches: Vec<(i32, PathBuf)> = Vec::new();
     let mut scanned = 0usize;
 
-    for root in user_search_roots() {
+    for root in user_search_roots(extra_dirs) {
         let walker = WalkDir::new(&root)
             .max_depth(5)
             .follow_links(false)
             .into_iter()
             .filter_entry(|entry| {
-                if entry.depth() > 0 && entry.file_type().is_dir() && should_skip_dir(entry.path()) {
+                if entry.depth() > 0
+                    && entry.file_type().is_dir()
+                    && should_skip_dir(entry.path(), excluded_dirs)
+                {
                     return false;
                 }
                 true
@@ -144,11 +158,16 @@ fn search_user_folders(query: &str) -> Vec<AppEntry> {
     matches
         .into_iter()
         .filter_map(|(_, path)| path_to_entry(&path))
-        .take(MAX_FILE_RESULTS)
+        .take(max_results)
         .collect()
 }
 
-pub fn search_files_sync(query: &str) -> Vec<AppEntry> {
+pub fn search_files_sync(
+    query: &str,
+    extra_dirs: &[String],
+    excluded_dirs: &[String],
+    max_results: usize,
+) -> Vec<AppEntry> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return vec![AppEntry {
@@ -161,11 +180,11 @@ pub fn search_files_sync(query: &str) -> Vec<AppEntry> {
         }];
     }
 
-    if let Some(es_results) = search_with_everything(trimmed) {
+    if let Some(es_results) = search_with_everything(trimmed, max_results) {
         return es_results;
     }
 
-    search_user_folders(trimmed)
+    search_user_folders(trimmed, extra_dirs, excluded_dirs, max_results)
 }
 
 #[cfg(windows)]

@@ -1,0 +1,169 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+use tauri::menu::CheckMenuItem;
+use tauri::Wry;
+use tauri_plugin_global_shortcut::Shortcut;
+
+pub const DEFAULT_TOGGLE_HOTKEY: &str = "Alt+Space";
+pub const DEFAULT_CLIPBOARD_HOTKEY: &str = "Alt+V";
+pub const DEFAULT_MAX_RESULTS: usize = 8;
+pub const DEFAULT_THEME: &str = "obsidian";
+
+pub fn default_excluded_dirs() -> Vec<String> {
+    vec![
+        "node_modules".to_string(),
+        ".git".to_string(),
+        "target".to_string(),
+        ".next".to_string(),
+        "dist".to_string(),
+        "build".to_string(),
+        "__pycache__".to_string(),
+    ]
+}
+
+fn default_toggle_hotkey() -> String {
+    DEFAULT_TOGGLE_HOTKEY.to_string()
+}
+
+fn default_clipboard_hotkey() -> String {
+    DEFAULT_CLIPBOARD_HOTKEY.to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_max_results() -> usize {
+    DEFAULT_MAX_RESULTS
+}
+
+fn default_theme() -> String {
+    DEFAULT_THEME.to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CenrustSettings {
+    #[serde(default = "default_toggle_hotkey")]
+    pub toggle_hotkey: String,
+    #[serde(default = "default_clipboard_hotkey")]
+    pub clipboard_hotkey: String,
+    pub launch_at_startup: bool,
+    #[serde(default = "default_true")]
+    pub hide_on_blur: bool,
+    #[serde(default = "default_max_results")]
+    pub max_results: usize,
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    pub extra_search_dirs: Vec<String>,
+    #[serde(default = "default_excluded_dirs")]
+    pub excluded_dirs: Vec<String>,
+}
+
+impl Default for CenrustSettings {
+    fn default() -> Self {
+        Self {
+            toggle_hotkey: default_toggle_hotkey(),
+            clipboard_hotkey: default_clipboard_hotkey(),
+            launch_at_startup: false,
+            hide_on_blur: true,
+            max_results: DEFAULT_MAX_RESULTS,
+            theme: default_theme(),
+            extra_search_dirs: Vec::new(),
+            excluded_dirs: default_excluded_dirs(),
+        }
+    }
+}
+
+impl CenrustSettings {
+    pub fn sanitize(&mut self) {
+        self.toggle_hotkey = self.toggle_hotkey.trim().to_string();
+        if self.toggle_hotkey.is_empty() {
+            self.toggle_hotkey = default_toggle_hotkey();
+        }
+        self.clipboard_hotkey = self.clipboard_hotkey.trim().to_string();
+        if self.clipboard_hotkey.is_empty() {
+            self.clipboard_hotkey = default_clipboard_hotkey();
+        }
+        self.max_results = self.max_results.clamp(3, 15);
+        if !matches!(self.theme.as_str(), "obsidian" | "glass" | "rust") {
+            self.theme = default_theme();
+        }
+        self.extra_search_dirs = self
+            .extra_search_dirs
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        self.excluded_dirs = self
+            .excluded_dirs
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct ActiveShortcuts {
+    pub toggle: Option<Shortcut>,
+    pub clipboard: Option<Shortcut>,
+}
+
+#[derive(Clone, Default)]
+pub struct TrayAutostartItem(pub Arc<RwLock<Option<CheckMenuItem<Wry>>>>);
+
+pub fn config_dir() -> Option<PathBuf> {
+    let app_data = std::env::var_os("APPDATA")?;
+    let dir = PathBuf::from(app_data).join("cenrust");
+    if !dir.exists() {
+        fs::create_dir_all(&dir).ok()?;
+    }
+    Some(dir)
+}
+
+pub fn config_file_path() -> Option<PathBuf> {
+    Some(config_dir()?.join("config.json"))
+}
+
+pub fn local_cache_dir() -> Option<PathBuf> {
+    let local_app_data = std::env::var_os("LOCALAPPDATA")?;
+    let dir = PathBuf::from(local_app_data).join("Cenrust");
+    if !dir.exists() {
+        fs::create_dir_all(&dir).ok()?;
+    }
+    Some(dir)
+}
+
+pub fn load_settings() -> CenrustSettings {
+    let mut settings = config_file_path()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|raw| serde_json::from_str::<CenrustSettings>(&raw).ok())
+        .unwrap_or_default();
+    settings.sanitize();
+    settings
+}
+
+pub fn save_settings_to_disk(settings: &CenrustSettings) -> Result<(), String> {
+    let path = config_file_path().ok_or_else(|| "Could not resolve %APPDATA%\\cenrust".to_string())?;
+    let json = serde_json::to_string_pretty(settings)
+        .map_err(|err| format!("Failed to serialize settings: {err}"))?;
+    let tmp_path = path.with_extension("json.tmp");
+    fs::write(&tmp_path, json)
+        .map_err(|err| format!("Failed to write settings file: {err}"))?;
+    fs::rename(&tmp_path, &path)
+        .map_err(|err| format!("Failed to finalize settings file: {err}"))?;
+    Ok(())
+}
+
+pub fn parse_shortcut(raw: &str, label: &str) -> Result<Shortcut, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{label} cannot be empty."));
+    }
+    trimmed.parse::<Shortcut>().map_err(|err| {
+        format!("Invalid {label} '{trimmed}': {err}. Try combinations like 'Alt+Space' or 'Ctrl+Shift+K'.")
+    })
+}

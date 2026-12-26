@@ -65,4 +65,13 @@ impl UsageTracker {
             }
         });
     }
+
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.counts.write() {
+            guard.clear();
+        }
+        if let Some(path) = usage_file_path() {
+            let _ = fs::remove_file(path);
+        }
+    }
 }

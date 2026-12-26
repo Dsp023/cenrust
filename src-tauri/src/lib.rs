@@ -3,19 +3,25 @@ pub mod commands;
 pub mod files;
 pub mod icons;
 pub mod indexer;
+pub mod settings;
 pub mod system_actions;
 pub mod usage;
 
 use clipboard_history::ClipboardHistory;
 use indexer::{spawn_background_index, AppState};
+use settings::{
+    load_settings, parse_shortcut, save_settings_to_disk, ActiveShortcuts, TrayAutostartItem,
+    DEFAULT_CLIPBOARD_HOTKEY, DEFAULT_TOGGLE_HOTKEY,
+};
 use std::sync::{Arc, RwLock};
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, WebviewWindow,
+    WindowEvent,
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use usage::UsageTracker;
 
 /// Forces the launcher window to become the Windows foreground window so the
@@ -108,18 +114,40 @@ pub fn toggle_launcher(app: &AppHandle) {
     show_launcher(app, "cenrust://opened");
 }
 
+/// Shows and focuses the dedicated Settings window.
+pub fn open_settings_window(app: &AppHandle) {
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.hide();
+    }
+
+    if let Some(settings_win) = app.get_webview_window("settings") {
+        let _ = settings_win.unminimize();
+        let _ = settings_win.show();
+        let _ = settings_win.set_focus();
+        force_foreground_window(&settings_win);
+        let _ = app.emit("cenrust://settings-opened", ());
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let alt_space = Shortcut::new(Some(Modifiers::ALT), Code::Space);
-    let alt_v = Shortcut::new(Some(Modifiers::ALT), Code::KeyV);
-
+    let initial_settings = load_settings();
     let app_state = AppState {
         apps: Arc::new(RwLock::new(Vec::new())),
         usage: UsageTracker::load(),
         clipboard: ClipboardHistory::default(),
+        settings: Arc::new(RwLock::new(initial_settings.clone())),
+        active_shortcuts: Arc::new(RwLock::new(ActiveShortcuts::default())),
+        tray_autostart: TrayAutostartItem::default(),
     };
 
+    let handler_shortcuts = app_state.active_shortcuts.clone();
+
     tauri::Builder::default()
+        // Single-instance MUST be registered first so duplicate launches toggle the running instance.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            toggle_launcher(app);
+        }))
         .manage(app_state.clone())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -133,14 +161,28 @@ pub fn run() {
                     if event.state() != ShortcutState::Pressed {
                         return;
                     }
-                    if shortcut == &alt_space {
+                    let (toggle, clipboard) = handler_shortcuts
+                        .read()
+                        .map(|g| (g.toggle, g.clipboard))
+                        .unwrap_or((None, None));
+
+                    if toggle == Some(*shortcut) {
                         toggle_launcher(app);
-                    } else if shortcut == &alt_v {
+                    } else if clipboard == Some(*shortcut) {
                         show_launcher(app, "cenrust://open-clipboard");
                     }
                 })
                 .build(),
         )
+        .on_window_event(|window, event| {
+            // Keep Cenrust running in the tray when closing the Settings window.
+            if window.label() == "settings" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::search_apps,
             commands::launch_entry,
@@ -149,6 +191,14 @@ pub fn run() {
             commands::copy_to_clipboard,
             commands::run_shell_command,
             commands::reindex_apps,
+            commands::get_settings,
+            commands::save_settings,
+            commands::reset_settings,
+            commands::clear_icon_cache,
+            commands::clear_usage_stats,
+            commands::open_settings_window,
+            commands::open_data_folder,
+            commands::get_app_info,
         ])
         .setup(move |app| {
             // Index installed Windows applications and extract native icons in the background.
@@ -157,14 +207,19 @@ pub fn run() {
             // Track recent clipboard text snippets in memory (up to 25 items).
             app_state.clipboard.start_watcher(app.handle().clone());
 
-            // Check current autostart state.
+            // Sync autostart state between OS registry and config.json.
             let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
+            if let Ok(mut guard) = app_state.settings.write() {
+                guard.launch_at_startup = autostart_enabled;
+            }
 
             // System tray menu
             let toggle_item =
-                MenuItem::with_id(app, "toggle", "Toggle Cenrust (Alt+Space)", true, None::<&str>)?;
+                MenuItem::with_id(app, "toggle", "Toggle Cenrust", true, None::<&str>)?;
             let clipboard_item =
-                MenuItem::with_id(app, "clipboard", "Clipboard History (Alt+V)", true, None::<&str>)?;
+                MenuItem::with_id(app, "clipboard", "Clipboard History", true, None::<&str>)?;
+            let settings_item =
+                MenuItem::with_id(app, "settings", "Settings...", true, None::<&str>)?;
             let autostart_item = CheckMenuItem::with_id(
                 app,
                 "autostart",
@@ -177,10 +232,22 @@ pub fn run() {
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
-                &[&toggle_item, &clipboard_item, &autostart_item, &sep, &quit_item],
+                &[
+                    &toggle_item,
+                    &clipboard_item,
+                    &settings_item,
+                    &autostart_item,
+                    &sep,
+                    &quit_item,
+                ],
             )?;
 
+            if let Ok(mut guard) = app_state.tray_autostart.0.write() {
+                *guard = Some(autostart_item.clone());
+            }
+
             let autostart_item_handle = autostart_item.clone();
+            let tray_settings_state = app_state.settings.clone();
 
             let mut tray_builder = TrayIconBuilder::with_id("cenrust-tray")
                 .menu(&menu)
@@ -189,6 +256,7 @@ pub fn run() {
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "toggle" => toggle_launcher(app),
                     "clipboard" => show_launcher(app, "cenrust://open-clipboard"),
+                    "settings" => open_settings_window(app),
                     "autostart" => {
                         let autolaunch = app.autolaunch();
                         let currently_enabled = autolaunch.is_enabled().unwrap_or(false);
@@ -198,7 +266,13 @@ pub fn run() {
                             autolaunch.enable()
                         };
                         if res.is_ok() {
-                            let _ = autostart_item_handle.set_checked(!currently_enabled);
+                            let new_val = !currently_enabled;
+                            let _ = autostart_item_handle.set_checked(new_val);
+                            if let Ok(mut guard) = tray_settings_state.write() {
+                                guard.launch_at_startup = new_val;
+                                let _ = save_settings_to_disk(&guard);
+                                let _ = app.emit("cenrust://settings-changed", guard.clone());
+                            }
                         } else if let Err(err) = res {
                             eprintln!("Warning: Failed to toggle autostart: {err}");
                         }
@@ -223,12 +297,38 @@ pub fn run() {
 
             tray_builder.build(app)?;
 
-            // Register global Alt+Space and Alt+V shortcuts.
-            if let Err(err) = app.global_shortcut().register(alt_space) {
-                eprintln!("Warning: Failed to register global shortcut Alt+Space: {err}");
+            // Register configured global shortcuts (falling back to defaults if invalid).
+            let toggle_sc = parse_shortcut(&initial_settings.toggle_hotkey, "Toggle hotkey")
+                .or_else(|_| parse_shortcut(DEFAULT_TOGGLE_HOTKEY, "Toggle hotkey"))
+                .ok();
+            let clip_sc = parse_shortcut(&initial_settings.clipboard_hotkey, "Clipboard hotkey")
+                .or_else(|_| parse_shortcut(DEFAULT_CLIPBOARD_HOTKEY, "Clipboard hotkey"))
+                .ok();
+
+            let mut active = ActiveShortcuts::default();
+            if let Some(sc) = toggle_sc {
+                if app.global_shortcut().register(sc).is_ok() {
+                    active.toggle = Some(sc);
+                } else {
+                    eprintln!(
+                        "Warning: Failed to register toggle hotkey '{}'",
+                        initial_settings.toggle_hotkey
+                    );
+                }
             }
-            if let Err(err) = app.global_shortcut().register(alt_v) {
-                eprintln!("Warning: Failed to register global shortcut Alt+V: {err}");
+            if let Some(sc) = clip_sc {
+                if app.global_shortcut().register(sc).is_ok() {
+                    active.clipboard = Some(sc);
+                } else {
+                    eprintln!(
+                        "Warning: Failed to register clipboard hotkey '{}'",
+                        initial_settings.clipboard_hotkey
+                    );
+                }
+            }
+
+            if let Ok(mut guard) = app_state.active_shortcuts.write() {
+                *guard = active;
             }
 
             Ok(())

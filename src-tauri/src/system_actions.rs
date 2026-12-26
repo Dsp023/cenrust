@@ -83,6 +83,14 @@ pub const BUILTIN_ACTIONS: &[BuiltinAction] = &[
         entry_type: "system_shortcut",
         keywords: &["security", "defender", "antivirus", "firewall", "virus"],
     },
+    BuiltinAction {
+        id: "sys:cenrust-settings",
+        name: "Cenrust Settings",
+        subtitle: "Configure hotkeys, theme, search folders, and index",
+        launch_target: "settings",
+        entry_type: "action",
+        keywords: &["cenrust settings", "cenrust preferences", "preferences", "config", "hotkey", "theme"],
+    },
 ];
 
 impl BuiltinAction {

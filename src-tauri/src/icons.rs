@@ -2,13 +2,41 @@ use std::fs;
 use std::path::PathBuf;
 
 /// Returns `%LocalAppData%\Cenrust\icon-cache\`, creating it if needed.
-fn icon_cache_dir() -> Option<PathBuf> {
+pub fn icon_cache_dir() -> Option<PathBuf> {
     let local_app_data = std::env::var_os("LOCALAPPDATA")?;
     let dir = PathBuf::from(local_app_data).join("Cenrust").join("icon-cache");
     if !dir.exists() {
         fs::create_dir_all(&dir).ok()?;
     }
     Some(dir)
+}
+
+pub fn count_cached_icons() -> usize {
+    icon_cache_dir()
+        .and_then(|dir| fs::read_dir(dir).ok())
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter(|e| e.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png")))
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+pub fn clear_cached_icons() -> Result<usize, String> {
+    let Some(dir) = icon_cache_dir() else {
+        return Ok(0);
+    };
+    let mut removed = 0usize;
+    let entries = fs::read_dir(&dir)
+        .map_err(|err| format!("Failed to read icon cache directory: {err}"))?;
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        if path.is_file() && fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    Ok(removed)
 }
 
 /// Deterministic FNV-1a 64-bit hash used to key cached PNG filenames by launch target.
