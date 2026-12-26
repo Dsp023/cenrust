@@ -304,13 +304,289 @@ fn priority_rank(name: &str) -> usize {
         .unwrap_or(COMMON_PRIORITY.len())
 }
 
-/// Scans Start Menu `.lnk` shortcuts and UWP/Store apps, deduplicates, filters,
-/// and returns them ordered with common Windows apps first, then alphabetically.
+const KNOWN_EXE_DISPLAY_NAMES: &[(&str, &str)] = &[
+    ("chrome.exe", "Google Chrome"),
+    ("msedge.exe", "Microsoft Edge"),
+    ("firefox.exe", "Firefox"),
+    ("brave.exe", "Brave"),
+    ("opera.exe", "Opera"),
+    ("vivaldi.exe", "Vivaldi"),
+    ("code.exe", "Visual Studio Code"),
+    ("code - insiders.exe", "Visual Studio Code - Insiders"),
+    ("devenv.exe", "Visual Studio"),
+    ("notepad++.exe", "Notepad++"),
+    ("sublime_text.exe", "Sublime Text"),
+    ("wt.exe", "Windows Terminal"),
+    ("vlc.exe", "VLC media player"),
+    ("spotify.exe", "Spotify"),
+    ("discord.exe", "Discord"),
+    ("slack.exe", "Slack"),
+    ("obsidian.exe", "Obsidian"),
+    ("winrar.exe", "WinRAR"),
+    ("7zfm.exe", "7-Zip File Manager"),
+    ("steam.exe", "Steam"),
+    ("gimp-2.10.exe", "GIMP"),
+    ("inkscape.exe", "Inkscape"),
+    ("blender.exe", "Blender"),
+    ("obs64.exe", "OBS Studio"),
+    ("postman.exe", "Postman"),
+    ("git-bash.exe", "Git Bash"),
+];
+
+const IGNORED_APP_PATH_EXES: &[&str] = &[
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "explorer.exe",
+    "iexplore.exe",
+    "wmplayer.exe",
+    "wordpad.exe",
+    "write.exe",
+    "wab.exe",
+    "wabmig.exe",
+    "dialer.exe",
+    "mstsc.exe",
+    "table30.exe",
+    "cmmgr32.exe",
+    "pbrush.exe",
+];
+
+fn expand_env_vars(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after_start = &rest[start + 1..];
+        if let Some(end) = after_start.find('%') {
+            let var_name = &after_start[..end];
+            if let Ok(val) = std::env::var(var_name) {
+                out.push_str(&val);
+            } else {
+                out.push('%');
+                out.push_str(var_name);
+                out.push('%');
+            }
+            rest = &after_start[end + 1..];
+        } else {
+            out.push_str(&rest[start..]);
+            rest = "";
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn friendly_exe_name(exe_key: &str, exe_path: &Path) -> String {
+    let lower_key = exe_key.to_lowercase();
+    if let Some((_, display)) = KNOWN_EXE_DISPLAY_NAMES
+        .iter()
+        .find(|(key, _)| *key == lower_key)
+    {
+        return (*display).to_string();
+    }
+
+    let stem = exe_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(exe_key);
+    let cleaned = clean_display_name(stem)
+        .replace(['_', '-'], " ");
+
+    // Title-case all-lowercase executable stems so they read naturally.
+    if !cleaned.is_empty() && cleaned.chars().all(|c| !c.is_ascii_uppercase()) {
+        cleaned
+            .split_whitespace()
+            .map(|word| {
+                let mut chars = word.chars();
+                match chars.next() {
+                    Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        cleaned
+    }
+}
+
+#[cfg(windows)]
+fn scan_registry_app_paths(entries: &mut Vec<AppEntry>, seen_names: &mut HashSet<String>) {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER,
+        HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
+    };
+
+    struct RegKeyGuard(HKEY);
+
+    impl Drop for RegKeyGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = RegCloseKey(self.0);
+            }
+        }
+    }
+
+    fn wide_null(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(Some(0)).collect()
+    }
+
+    let subkey_path = wide_null(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths");
+
+    for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        let mut hkey = HKEY::default();
+        let status = unsafe {
+            RegOpenKeyExW(
+                root,
+                PCWSTR(subkey_path.as_ptr()),
+                0,
+                KEY_READ | KEY_WOW64_64KEY,
+                &mut hkey,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            continue;
+        }
+        let key_guard = RegKeyGuard(hkey);
+
+        let mut index = 0u32;
+        loop {
+            let mut name_buf = [0u16; 256];
+            let mut name_len = name_buf.len() as u32;
+            let enum_status = unsafe {
+                RegEnumKeyExW(
+                    key_guard.0,
+                    index,
+                    PWSTR(name_buf.as_mut_ptr()),
+                    &mut name_len,
+                    None,
+                    PWSTR::null(),
+                    None,
+                    None,
+                )
+            };
+            index += 1;
+
+            if enum_status != ERROR_SUCCESS {
+                break;
+            }
+
+            let exe_key = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+            let exe_key_lower = exe_key.to_lowercase();
+            if IGNORED_APP_PATH_EXES.iter().any(|ignored| *ignored == exe_key_lower) {
+                continue;
+            }
+
+            let app_subkey_w = wide_null(&exe_key);
+            let mut app_hkey = HKEY::default();
+            let open_status = unsafe {
+                RegOpenKeyExW(
+                    key_guard.0,
+                    PCWSTR(app_subkey_w.as_ptr()),
+                    0,
+                    KEY_READ | KEY_WOW64_64KEY,
+                    &mut app_hkey,
+                )
+            };
+            if open_status != ERROR_SUCCESS {
+                continue;
+            }
+            let app_key_guard = RegKeyGuard(app_hkey);
+
+            let mut val_type = REG_VALUE_TYPE::default();
+            let mut data_len = 0u32;
+            let size_status = unsafe {
+                RegQueryValueExW(
+                    app_key_guard.0,
+                    PCWSTR::null(),
+                    None,
+                    Some(&mut val_type),
+                    None,
+                    Some(&mut data_len),
+                )
+            };
+            if size_status != ERROR_SUCCESS
+                || data_len == 0
+                || (val_type != REG_SZ && val_type != REG_EXPAND_SZ)
+            {
+                continue;
+            }
+
+            let mut data_buf = vec![0u8; data_len as usize];
+            let read_status = unsafe {
+                RegQueryValueExW(
+                    app_key_guard.0,
+                    PCWSTR::null(),
+                    None,
+                    Some(&mut val_type),
+                    Some(data_buf.as_mut_ptr()),
+                    Some(&mut data_len),
+                )
+            };
+            if read_status != ERROR_SUCCESS {
+                continue;
+            }
+
+            let u16_slice: Vec<u16> = data_buf
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .collect();
+            let raw_path = String::from_utf16_lossy(&u16_slice)
+                .trim_end_matches('\0')
+                .trim()
+                .trim_matches('"')
+                .to_string();
+
+            if raw_path.is_empty() {
+                continue;
+            }
+
+            let expanded = expand_env_vars(&raw_path);
+            let exe_path = PathBuf::from(&expanded);
+            if !exe_path.is_file() {
+                continue;
+            }
+
+            let name = friendly_exe_name(&exe_key, &exe_path);
+            if should_exclude(&name) {
+                continue;
+            }
+
+            let dedup_key = name.to_lowercase();
+            if !seen_names.insert(dedup_key) {
+                continue;
+            }
+
+            let launch_target = exe_path.to_string_lossy().to_string();
+            let entry_type = classify_entry_type(&name);
+
+            entries.push(AppEntry {
+                id: make_id("reg", &launch_target),
+                name,
+                subtitle: "Desktop App".to_string(),
+                launch_target,
+                entry_type,
+                icon_base64: None,
+            });
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn scan_registry_app_paths(_entries: &mut Vec<AppEntry>, _seen_names: &mut HashSet<String>) {}
+
+/// Scans Start Menu `.lnk` shortcuts, Windows Registry `App Paths`, and UWP/Store apps,
+/// deduplicates, filters, and orders them with common Windows apps first, then alphabetically.
 pub fn scan_installed_apps() -> Vec<AppEntry> {
     let mut entries = Vec::new();
     let mut seen_names = HashSet::new();
 
     scan_start_menu_shortcuts(&mut entries, &mut seen_names);
+    scan_registry_app_paths(&mut entries, &mut seen_names);
     scan_uwp_apps(&mut entries, &mut seen_names);
 
     entries.sort_by(|a, b| {

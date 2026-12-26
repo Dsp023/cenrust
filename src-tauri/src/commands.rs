@@ -19,7 +19,7 @@ fn usage_boost(count: u32) -> i64 {
     if count == 0 {
         0
     } else {
-        ((f64::from(count)).ln_1p() * 140.0) as i64
+        ((f64::from(count)).ln_1p() * 140.0).min(400.0) as i64
     }
 }
 
@@ -32,26 +32,29 @@ fn score_text_match(
 ) -> Option<i64> {
     let name_lower = name.to_lowercase();
 
-    let mut best_score = matcher.fuzzy_match(name, query);
+    // Strongly prioritize matches against the app's display name.
+    if let Some(fuzzy_name) = matcher.fuzzy_match(name, query) {
+        let mut score = fuzzy_name;
 
-    if let Some(sub_score) = matcher.fuzzy_match(subtitle, query) {
-        let weighted = sub_score / 2;
-        best_score = Some(best_score.map_or(weighted, |s| s.max(weighted)));
+        if name_lower == query_lower {
+            score += 2000;
+        } else if name_lower.starts_with(query_lower) {
+            score += 1200;
+        } else if is_word_boundary_prefix(&name_lower, query_lower) {
+            score += 750;
+        } else if name_lower.contains(query_lower) {
+            score += 350;
+        }
+
+        // Small tie-breaker preferring shorter, cleaner display names.
+        score -= (name.len() as i64).min(40);
+        return Some(score);
     }
 
-    let mut score = best_score?;
-
-    if name_lower == query_lower {
-        score += 1000;
-    } else if name_lower.starts_with(query_lower) {
-        score += 400;
-    } else if is_word_boundary_prefix(&name_lower, query_lower) {
-        score += 200;
-    }
-
-    score -= (name.len() as i64).min(60);
-
-    Some(score)
+    // Use subtitle / folder path strictly as a low-priority secondary fallback so
+    // subfolder items (e.g., "Chrome Apps") never outrank real name matches ("Google Chrome").
+    let sub_score = matcher.fuzzy_match(subtitle, query)?;
+    Some((sub_score / 4).clamp(1, 80) - 200)
 }
 
 fn score_builtin_action(

@@ -17,7 +17,8 @@ fn hash_target_key(target: &str) -> String {
     const FNV_PRIME: u64 = 0x100000001b3;
 
     let mut hash = FNV_OFFSET;
-    for byte in target.to_lowercase().as_bytes() {
+    // Versioned prefix ensures upgraded arrow-free 48x48 icons replace older cached PNGs.
+    for byte in format!("v2:{}", target.to_lowercase()).as_bytes() {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(FNV_PRIME);
     }
@@ -124,11 +125,17 @@ impl ComGuard {
 
 #[cfg(windows)]
 fn extract_icon_png(target: &str) -> Option<Vec<u8>> {
-    if target.starts_with("shell:") {
-        extract_shell_item_icon_png(target)
-    } else {
-        extract_file_icon_png(target)
+    // Prefer IShellItemImageFactory (SIIGBF_ICONONLY, 48x48) for all targets because it
+    // yields crisp icons without the Windows shortcut arrow overlay on `.lnk` files.
+    if let Some(png) = extract_shell_item_icon_png(target) {
+        return Some(png);
     }
+
+    if !target.starts_with("shell:") {
+        return extract_file_icon_png(target);
+    }
+
+    None
 }
 
 #[cfg(not(windows))]
@@ -358,7 +365,7 @@ mod win_gdi {
         let factory: IShellItemImageFactory =
             unsafe { SHCreateItemFromParsingName(PCWSTR(wide_name.as_ptr()), None).ok()? };
 
-        let size = SIZE { cx: 64, cy: 64 };
+        let size = SIZE { cx: 48, cy: 48 };
         let hbitmap = unsafe {
             factory
                 .GetImage(size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)
