@@ -4,18 +4,110 @@ use crate::dev_utils::match_dev_utilities;
 use crate::files::search_files_sync;
 use crate::indexer::AppEntry;
 use crate::port_killer::search_listening_ports;
-use crate::settings::CenrustSettings;
+use crate::settings::{CenrustSettings, FileManager};
 use crate::system_actions::BUILTIN_ACTIONS;
 use crate::usage::UsageTracker;
 use crate::window_switcher::list_open_windows;
 use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher;
 use std::collections::HashSet;
+use std::path::Path;
 
 fn is_word_boundary_prefix(text_lower: &str, query_lower: &str) -> bool {
     text_lower
         .split(|c: char| !c.is_alphanumeric())
         .any(|word| !word.is_empty() && word.starts_with(query_lower))
+}
+
+fn acronym_match_bonus(name_lower: &str, query_lower: &str) -> i64 {
+    if query_lower.len() < 2 || query_lower.len() > 6 || !query_lower.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return 0;
+    }
+    let initials: String = name_lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter_map(|w| w.chars().next())
+        .collect();
+    if initials == query_lower {
+        900
+    } else if initials.len() >= query_lower.len() && initials.starts_with(query_lower) {
+        500
+    } else {
+        0
+    }
+}
+
+/// Exact shorthand aliases expected in Windows launchers (e.g. `cmd` -> Command Prompt).
+fn builtin_alias_bonus(name_lower: &str, query_lower: &str) -> i64 {
+    let aliases: &[(&str, &[&str])] = &[
+        ("command prompt", &["cmd", "prompt", "dos"]),
+        ("windows terminal", &["wt", "term", "terminal"]),
+        ("terminal", &["wt", "term"]),
+        ("windows powershell", &["ps", "ps1", "powershell", "pwsh"]),
+        ("powershell", &["ps", "pwsh"]),
+        ("visual studio code", &["code", "vsc", "vscode"]),
+        ("file explorer", &["explorer", "exp", "files", "my computer"]),
+        ("task manager", &["taskmgr", "tm", "task"]),
+        ("control panel", &["control", "cp", "cpl"]),
+        ("registry editor", &["regedit", "reg"]),
+        ("device manager", &["devmgmt", "dev", "device"]),
+        ("services", &["services", "msc"]),
+        ("remote desktop connection", &["mstsc", "rdp"]),
+        ("snipping tool", &["snip", "screenshot", "snipping"]),
+        ("calculator", &["calc"]),
+        ("notepad", &["np", "notepad"]),
+        ("paint", &["mspaint", "paint"]),
+        ("wordpad", &["wordpad", "write"]),
+        ("microsoft edge", &["edge", "msedge"]),
+        ("google chrome", &["chrome"]),
+        ("mozilla firefox", &["firefox", "ff"]),
+        ("firefox", &["ff"]),
+        ("disk cleanup", &["cleanmgr", "cleanup"]),
+        ("about windows", &["winver"]),
+        ("windows security", &["defender", "security", "av"]),
+        ("settings", &["settings", "ms-settings"]),
+        ("windows subsystem for linux", &["wsl", "bash"]),
+        ("wsl", &["bash"]),
+    ];
+
+    for (target, keys) in aliases {
+        if name_lower == *target {
+            if keys.iter().any(|k| *k == query_lower) {
+                return 2500;
+            }
+            if query_lower.len() >= 2 && keys.iter().any(|k| k.starts_with(query_lower)) {
+                return 700;
+            }
+        }
+    }
+    0
+}
+
+fn exe_stem_bonus(launch_target: &str, query_lower: &str) -> i64 {
+    let trimmed = launch_target.trim().trim_matches('"');
+    if trimmed.is_empty() || trimmed.starts_with("http") || trimmed.starts_with("shell:") {
+        return 0;
+    }
+    let ext = Path::new(trimmed)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    if !matches!(ext.as_deref(), Some("exe" | "lnk" | "msc" | "bat" | "cmd")) {
+        return 0;
+    }
+    let Some(stem) = Path::new(trimmed)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_lowercase())
+    else {
+        return 0;
+    };
+    if stem == query_lower {
+        2600
+    } else if query_lower.len() >= 2 && stem.starts_with(query_lower) {
+        950
+    } else {
+        0
+    }
 }
 
 fn usage_boost(count: u32) -> i64 {
@@ -30,49 +122,79 @@ fn score_text_match(
     matcher: &SkimMatcherV2,
     name: &str,
     subtitle: &str,
+    launch_target: &str,
     query: &str,
     query_lower: &str,
 ) -> Option<i64> {
     let name_lower = name.to_lowercase();
+    let alias_bonus = builtin_alias_bonus(&name_lower, query_lower);
+    let stem_bonus = exe_stem_bonus(launch_target, query_lower);
+    let acr_bonus = acronym_match_bonus(&name_lower, query_lower);
+
+    if name_lower == query_lower {
+        return Some(3000 + alias_bonus.max(stem_bonus) / 4);
+    }
+
+    if alias_bonus >= 2500 || stem_bonus >= 2600 {
+        return Some(alias_bonus.max(stem_bonus) + acr_bonus / 4 - (name.len() as i64).min(40));
+    }
 
     if let Some(fuzzy_name) = matcher.fuzzy_match(name, query) {
-        let mut score = fuzzy_name;
+        let is_prefix = name_lower.starts_with(query_lower);
+        let is_word_prefix = is_word_boundary_prefix(&name_lower, query_lower);
+        let is_substring = name_lower.contains(query_lower);
 
-        if name_lower == query_lower {
-            score += 2000;
-        } else if name_lower.starts_with(query_lower) {
-            score += 1200;
-        } else if is_word_boundary_prefix(&name_lower, query_lower) {
-            score += 750;
-        } else if name_lower.contains(query_lower) {
-            score += 350;
-        }
+        let structural_bonus = if is_prefix {
+            1600
+        } else if is_word_prefix {
+            1100
+        } else if alias_bonus > 0 || stem_bonus > 0 || acr_bonus > 0 {
+            alias_bonus.max(stem_bonus).max(acr_bonus)
+        } else if is_substring {
+            300
+        } else {
+            // Suppress noisy scattered multi-word fuzzy matches (e.g. "VLC media player" for "cmd").
+            if query_lower.len() <= 4 || fuzzy_name < 55 {
+                return None;
+            }
+            0
+        };
 
-        score -= (name.len() as i64).min(40);
+        let score = fuzzy_name + structural_bonus - (name.len() as i64).min(40);
         return Some(score);
     }
 
-    let sub_score = matcher.fuzzy_match(subtitle, query)?;
-    Some((sub_score / 4).clamp(1, 80) - 200)
+    if alias_bonus > 0 || stem_bonus > 0 || acr_bonus > 0 {
+        return Some(alias_bonus.max(stem_bonus).max(acr_bonus) - (name.len() as i64).min(40));
+    }
+
+    // Only allow subtitle fallback for explicit longer contiguous matches (never noisy fuzzy hits like "cmd" -> "Cenrust Settings").
+    if query_lower.len() >= 4 && subtitle.to_lowercase().contains(query_lower) {
+        let sub_score = matcher.fuzzy_match(subtitle, query).unwrap_or(20);
+        return Some((sub_score / 4).clamp(1, 60) - 200);
+    }
+
+    None
 }
 
 fn score_builtin_action(
     matcher: &SkimMatcherV2,
     name: &str,
     subtitle: &str,
+    launch_target: &str,
     keywords: &[&str],
     query: &str,
     query_lower: &str,
 ) -> Option<i64> {
-    let mut best = score_text_match(matcher, name, subtitle, query, query_lower);
+    let mut best = score_text_match(matcher, name, subtitle, launch_target, query, query_lower);
 
     for kw in keywords {
         if *kw == query_lower {
+            best = Some(best.map_or(1400, |s| s.max(1400)));
+        } else if query_lower.len() >= 2 && kw.starts_with(query_lower) {
             best = Some(best.map_or(650, |s| s.max(650)));
-        } else if kw.starts_with(query_lower) {
-            best = Some(best.map_or(320, |s| s.max(320)));
-        } else if kw.contains(query_lower) {
-            best = Some(best.map_or(160, |s| s.max(160)));
+        } else if query_lower.len() >= 3 && kw.contains(query_lower) {
+            best = Some(best.map_or(200, |s| s.max(200)));
         }
     }
 
@@ -114,6 +236,31 @@ fn try_evaluate_math(trimmed: &str) -> Option<String> {
         return None;
     }
     Some(format_math_result(value))
+}
+
+fn percent_encode_query(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push_str(&format!("{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn make_explorer_file_search_entry(query: &str) -> AppEntry {
+    let encoded = percent_encode_query(query);
+    AppEntry {
+        id: format!("file_search:{encoded}"),
+        name: format!("Search files for '{query}'"),
+        subtitle: "Open in File Explorer search".to_string(),
+        launch_target: format!("search-ms:query={encoded}"),
+        entry_type: "file_search".to_string(),
+        icon_png: None,
+    }
 }
 
 fn make_web_search_entry(query: &str) -> AppEntry {
@@ -264,18 +411,7 @@ pub fn search_items(
     }
 
     if trimmed.is_empty() {
-        let mut indexed: Vec<(u32, usize, &AppEntry)> = apps
-            .iter()
-            .enumerate()
-            .map(|(orig_idx, entry)| (usage.get_count(&entry.launch_target), orig_idx, entry))
-            .collect();
-
-        indexed.sort_by(|(ca, ia, _), (cb, ib, _)| cb.cmp(ca).then_with(|| ia.cmp(ib)));
-        return indexed
-            .into_iter()
-            .take(max_results)
-            .map(|(_, _, entry)| entry.clone())
-            .collect();
+        return Vec::new();
     }
 
     let query_lower = trimmed.to_lowercase();
@@ -306,7 +442,9 @@ pub fn search_items(
     // Custom quick-launch aliases from %AppData%\cenrust\config.toml
     fixed_top.extend(match_aliases(&query_lower, bangs).into_iter().take(2));
 
-    let match_slots = max_results.saturating_sub(fixed_top.len() + 1);
+    let show_file_search = cfg.file_manager == FileManager::Explorer;
+    let tail_count = 1 + usize::from(show_file_search);
+    let match_slots = max_results.saturating_sub(fixed_top.len() + tail_count);
     let matcher = SkimMatcherV2::default();
     let mut scored: Vec<(i64, AppEntry)> = Vec::new();
     let mut seen_names: HashSet<String> = HashSet::new();
@@ -316,6 +454,7 @@ pub fn search_items(
             &matcher,
             action.name,
             action.subtitle,
+            action.launch_target,
             action.keywords,
             trimmed,
             &query_lower,
@@ -332,9 +471,14 @@ pub fn search_items(
         if seen_names.contains(&lower_name) {
             continue;
         }
-        if let Some(base_score) =
-            score_text_match(&matcher, &entry.name, &entry.subtitle, trimmed, &query_lower)
-        {
+        if let Some(base_score) = score_text_match(
+            &matcher,
+            &entry.name,
+            &entry.subtitle,
+            &entry.launch_target,
+            trimmed,
+            &query_lower,
+        ) {
             let boost = usage_boost(usage.get_count(&entry.launch_target));
             scored.push((base_score + boost, entry.clone()));
         }
@@ -349,6 +493,9 @@ pub fn search_items(
     let mut results = fixed_top;
     results.extend(scored.into_iter().take(match_slots).map(|(_, entry)| entry));
     results.push(make_web_search_entry(trimmed));
+    if show_file_search {
+        results.push(make_explorer_file_search_entry(trimmed));
+    }
     results
 }
 

@@ -97,7 +97,7 @@ pub fn draw_action_icon(painter: &Painter, center: Pos2, size: f32, entry: &AppE
             painter.line_segment([c + Vec2::new(-s * 0.14, s * 0.58), c + Vec2::new(s * 0.14, -s * 0.58)], stroke);
         }
         _ => match entry.entry_type.as_str() {
-            "web" => {
+            "web" | "file_search" => {
                 draw_magnifying_glass(painter, c, size * 0.85, color);
             }
             "calculator" => {

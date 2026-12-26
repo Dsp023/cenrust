@@ -1,4 +1,5 @@
 use crate::indexer::AppEntry;
+use crate::settings::{CenrustSettings, FileManager};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
@@ -187,23 +188,141 @@ pub fn search_files_sync(
     search_user_folders(trimmed, extra_dirs, excluded_dirs, max_results)
 }
 
+pub fn resolve_rustyfiles_exe(saved_path: Option<&str>, apps: &[AppEntry]) -> Option<PathBuf> {
+    if let Some(raw) = saved_path {
+        let trimmed = raw.trim().trim_matches('"');
+        if !trimmed.is_empty() {
+            let path = PathBuf::from(trimmed);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+
+    for entry in apps {
+        if entry.name.eq_ignore_ascii_case("rustyfiles") {
+            let target = entry.launch_target.trim().trim_matches('"');
+            if target.to_lowercase().ends_with(".exe") {
+                let path = PathBuf::from(target);
+                if path.is_file() {
+                    return Some(path);
+                }
+            }
+        }
+    }
+
+    None
+}
+
 #[cfg(windows)]
-pub fn reveal_in_explorer(target: &str) -> Result<(), String> {
+fn open_in_explorer(target: &str, select_file: bool) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    Command::new("explorer.exe")
-        .arg(format!("/select,{target}"))
-        .creation_flags(CREATE_NO_WINDOW)
+    let mut cmd = Command::new("explorer.exe");
+    if select_file {
+        cmd.arg(format!("/select,{target}"));
+    } else {
+        cmd.arg(target);
+    }
+    cmd.creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .map_err(|err| format!("Failed to reveal '{target}' in Explorer: {err}"))?;
+        .map_err(|err| format!("Failed to open '{target}' in File Explorer: {err}"))?;
 
     Ok(())
 }
 
 #[cfg(not(windows))]
-pub fn reveal_in_explorer(target: &str) -> Result<(), String> {
-    Err(format!("Revealing '{target}' is only supported on Windows"))
+fn open_in_explorer(target: &str, _select_file: bool) -> Result<(), String> {
+    Err(format!("Opening '{target}' is only supported on Windows"))
+}
+
+/// Opens a folder or reveals a file using the user's preferred file manager.
+/// Returns `Ok(Some(warning))` if rustyfiles was selected but missing and we fell back to Explorer.
+#[cfg(windows)]
+pub fn open_in_file_manager(
+    target: &str,
+    select_file: bool,
+    settings: &CenrustSettings,
+    apps: &[AppEntry],
+) -> Result<Option<String>, String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    if settings.file_manager == FileManager::Rustyfiles {
+        if let Some(exe) = resolve_rustyfiles_exe(settings.rustyfiles_path.as_deref(), apps) {
+            let mut cmd = Command::new(&exe);
+            if select_file {
+                // Verified from gelenmedya/rustyfiles crates/rf-app/src/lib.rs: `--select <file>`
+                cmd.args(["--select", target]);
+            } else {
+                cmd.arg(target);
+            }
+            cmd.creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|err| format!("Failed to open '{target}' in rustyfiles: {err}"))?;
+            return Ok(None);
+        }
+
+        open_in_explorer(target, select_file)?;
+        return Ok(Some(
+            "rustyfiles.exe not found — opened in File Explorer.".to_string(),
+        ));
+    }
+
+    open_in_explorer(target, select_file)?;
+    Ok(None)
+}
+
+#[cfg(not(windows))]
+pub fn open_in_file_manager(
+    target: &str,
+    _select_file: bool,
+    _settings: &CenrustSettings,
+    _apps: &[AppEntry],
+) -> Result<Option<String>, String> {
+    Err(format!("Opening '{target}' is only supported on Windows"))
+}
+
+#[cfg(windows)]
+pub fn browse_for_exe() -> Option<String> {
+    use std::ffi::OsString;
+    use std::mem::size_of;
+    use std::os::windows::ffi::OsStringExt;
+    use windows::core::{w, PWSTR};
+    use windows::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+
+    let mut buffer = vec![0u16; 520];
+    let mut ofn = OPENFILENAMEW::default();
+    ofn.lStructSize = size_of::<OPENFILENAMEW>() as u32;
+    ofn.lpstrFilter = w!("Executable files (*.exe)\0*.exe\0All files (*.*)\0*.*\0\0");
+    ofn.lpstrFile = PWSTR(buffer.as_mut_ptr());
+    ofn.nMaxFile = buffer.len() as u32;
+    ofn.lpstrTitle = w!("Select rustyfiles.exe");
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+
+    let ok = unsafe { GetOpenFileNameW(&mut ofn).as_bool() };
+    if !ok {
+        return None;
+    }
+    let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    let path = OsString::from_wide(&buffer[..len])
+        .to_string_lossy()
+        .to_string();
+    if path.is_empty() {
+        None
+    } else {
+        Some(path)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn browse_for_exe() -> Option<String> {
+    None
 }

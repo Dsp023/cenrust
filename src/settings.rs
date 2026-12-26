@@ -37,6 +37,14 @@ fn default_max_results() -> usize {
     DEFAULT_MAX_RESULTS
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum FileManager {
+    #[default]
+    Explorer,
+    Rustyfiles,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct CenrustSettings {
@@ -51,6 +59,10 @@ pub struct CenrustSettings {
     pub max_results: usize,
     #[serde(default)]
     pub appearance: Appearance,
+    #[serde(default)]
+    pub file_manager: FileManager,
+    #[serde(default)]
+    pub rustyfiles_path: Option<String>,
     pub extra_search_dirs: Vec<String>,
     #[serde(default = "default_excluded_dirs")]
     pub excluded_dirs: Vec<String>,
@@ -65,6 +77,8 @@ impl Default for CenrustSettings {
             hide_on_blur: true,
             max_results: DEFAULT_MAX_RESULTS,
             appearance: Appearance::System,
+            file_manager: FileManager::Explorer,
+            rustyfiles_path: None,
             extra_search_dirs: Vec::new(),
             excluded_dirs: default_excluded_dirs(),
         }
@@ -82,6 +96,11 @@ impl CenrustSettings {
             self.clipboard_hotkey = default_clipboard_hotkey();
         }
         self.max_results = self.max_results.clamp(3, 15);
+        self.rustyfiles_path = self
+            .rustyfiles_path
+            .as_ref()
+            .map(|s| s.trim().trim_matches('"').to_string())
+            .filter(|s| !s.is_empty());
         self.extra_search_dirs = self
             .extra_search_dirs
             .iter()
