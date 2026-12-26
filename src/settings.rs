@@ -1,15 +1,13 @@
+use auto_launch::{AutoLaunch, AutoLaunchBuilder};
+use global_hotkey::hotkey::HotKey;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
-use tauri::menu::CheckMenuItem;
-use tauri::Wry;
-use tauri_plugin_global_shortcut::Shortcut;
 
 pub const DEFAULT_TOGGLE_HOTKEY: &str = "Alt+Space";
 pub const DEFAULT_CLIPBOARD_HOTKEY: &str = "Alt+V";
 pub const DEFAULT_MAX_RESULTS: usize = 8;
-pub const DEFAULT_THEME: &str = "obsidian";
+pub const DEFAULT_THEME: &str = "glass";
 
 pub fn default_excluded_dirs() -> Vec<String> {
     vec![
@@ -43,7 +41,7 @@ fn default_theme() -> String {
     DEFAULT_THEME.to_string()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct CenrustSettings {
     #[serde(default = "default_toggle_hotkey")]
@@ -88,7 +86,7 @@ impl CenrustSettings {
             self.clipboard_hotkey = default_clipboard_hotkey();
         }
         self.max_results = self.max_results.clamp(3, 15);
-        if !matches!(self.theme.as_str(), "obsidian" | "glass" | "rust") {
+        if !matches!(self.theme.as_str(), "glass" | "obsidian" | "rust") {
             self.theme = default_theme();
         }
         self.extra_search_dirs = self
@@ -105,15 +103,6 @@ impl CenrustSettings {
             .collect();
     }
 }
-
-#[derive(Clone, Default)]
-pub struct ActiveShortcuts {
-    pub toggle: Option<Shortcut>,
-    pub clipboard: Option<Shortcut>,
-}
-
-#[derive(Clone, Default)]
-pub struct TrayAutostartItem(pub Arc<RwLock<Option<CheckMenuItem<Wry>>>>);
 
 pub fn config_dir() -> Option<PathBuf> {
     let app_data = std::env::var_os("APPDATA")?;
@@ -147,23 +136,52 @@ pub fn load_settings() -> CenrustSettings {
 }
 
 pub fn save_settings_to_disk(settings: &CenrustSettings) -> Result<(), String> {
-    let path = config_file_path().ok_or_else(|| "Could not resolve %APPDATA%\\cenrust".to_string())?;
+    let path =
+        config_file_path().ok_or_else(|| "Could not resolve %APPDATA%\\cenrust".to_string())?;
     let json = serde_json::to_string_pretty(settings)
         .map_err(|err| format!("Failed to serialize settings: {err}"))?;
     let tmp_path = path.with_extension("json.tmp");
-    fs::write(&tmp_path, json)
-        .map_err(|err| format!("Failed to write settings file: {err}"))?;
+    fs::write(&tmp_path, json).map_err(|err| format!("Failed to write settings file: {err}"))?;
     fs::rename(&tmp_path, &path)
         .map_err(|err| format!("Failed to finalize settings file: {err}"))?;
     Ok(())
 }
 
-pub fn parse_shortcut(raw: &str, label: &str) -> Result<Shortcut, String> {
+pub fn parse_hotkey(raw: &str, label: &str) -> Result<HotKey, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(format!("{label} cannot be empty."));
     }
-    trimmed.parse::<Shortcut>().map_err(|err| {
-        format!("Invalid {label} '{trimmed}': {err}. Try combinations like 'Alt+Space' or 'Ctrl+Shift+K'.")
+    trimmed.parse::<HotKey>().map_err(|err| {
+        format!(
+            "Invalid {label} '{trimmed}': {err}. Try combinations like 'Alt+Space' or 'Ctrl+Shift+K'."
+        )
     })
+}
+
+pub fn build_auto_launch() -> Option<AutoLaunch> {
+    let exe_path = std::env::current_exe().ok()?;
+    let exe_str = exe_path.to_str()?;
+    AutoLaunchBuilder::new()
+        .set_app_name("Cenrust")
+        .set_app_path(exe_str)
+        .build()
+        .ok()
+}
+
+pub fn is_autostart_enabled() -> bool {
+    build_auto_launch()
+        .and_then(|al| al.is_enabled().ok())
+        .unwrap_or(false)
+}
+
+pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
+    let al = build_auto_launch().ok_or_else(|| "Could not configure autostart".to_string())?;
+    if enabled {
+        al.enable()
+            .map_err(|err| format!("Failed to enable Windows startup: {err}"))
+    } else {
+        al.disable()
+            .map_err(|err| format!("Failed to disable Windows startup: {err}"))
+    }
 }

@@ -101,7 +101,7 @@ impl BuiltinAction {
             subtitle: self.subtitle.to_string(),
             launch_target: self.launch_target.to_string(),
             entry_type: self.entry_type.to_string(),
-            icon_base64: None,
+            icon_png: None,
         }
     }
 }

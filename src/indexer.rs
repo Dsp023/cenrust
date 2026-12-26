@@ -1,12 +1,8 @@
-use crate::clipboard_history::ClipboardHistory;
-use crate::icons::{get_or_extract_icon, ComGuard};
-use crate::settings::{ActiveShortcuts, CenrustSettings, TrayAutostartItem};
-use crate::usage::UsageTracker;
+use crate::icons::{get_or_extract_icon_png, ComGuard};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
-use tauri::{AppHandle, Emitter};
 use walkdir::WalkDir;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -16,17 +12,7 @@ pub struct AppEntry {
     pub subtitle: String,
     pub launch_target: String,
     pub entry_type: String,
-    pub icon_base64: Option<String>,
-}
-
-#[derive(Clone, Default)]
-pub struct AppState {
-    pub apps: Arc<RwLock<Vec<AppEntry>>>,
-    pub usage: UsageTracker,
-    pub clipboard: ClipboardHistory,
-    pub settings: Arc<RwLock<CenrustSettings>>,
-    pub active_shortcuts: Arc<RwLock<ActiveShortcuts>>,
-    pub tray_autostart: TrayAutostartItem,
+    pub icon_png: Option<Vec<u8>>,
 }
 
 const EXCLUDED_KEYWORDS: &[&str] = &[
@@ -194,7 +180,7 @@ fn scan_start_menu_shortcuts(entries: &mut Vec<AppEntry>, seen_names: &mut HashS
                 subtitle,
                 launch_target,
                 entry_type,
-                icon_base64: None,
+                icon_png: None,
             });
         }
     }
@@ -292,7 +278,7 @@ fn scan_uwp_apps(entries: &mut Vec<AppEntry>, seen_names: &mut HashSet<String>) 
             subtitle,
             launch_target,
             entry_type,
-            icon_base64: None,
+            icon_png: None,
         });
     }
 }
@@ -574,7 +560,7 @@ fn scan_registry_app_paths(entries: &mut Vec<AppEntry>, seen_names: &mut HashSet
                 subtitle: "Desktop App".to_string(),
                 launch_target,
                 entry_type,
-                icon_base64: None,
+                icon_png: None,
             });
         }
     }
@@ -604,37 +590,33 @@ pub fn scan_installed_apps() -> Vec<AppEntry> {
 
 /// Runs app discovery on a background thread, publishes apps immediately for fast search,
 /// and then extracts/caches native Windows icons in batches without blocking the UI thread.
-pub fn spawn_background_index(apps: Arc<RwLock<Vec<AppEntry>>>, app_handle: Option<AppHandle>) {
+pub fn spawn_background_index<F>(apps: Arc<RwLock<Vec<AppEntry>>>, on_update: F)
+where
+    F: Fn() + Send + 'static,
+{
     std::thread::spawn(move || {
         let mut discovered = scan_installed_apps();
 
-        // Publish app list right away so search works before icon extraction completes.
         if let Ok(mut guard) = apps.write() {
             *guard = discovered.clone();
         }
-        if let Some(ref handle) = app_handle {
-            let _ = handle.emit("cenrust://icons-updated", ());
-        }
+        on_update();
 
-        // Initialize STA COM on this worker thread for SHGetFileInfoW / IShellItemImageFactory.
         let _com = ComGuard::init_sta();
 
-        const FLUSH_BATCH: usize = 12;
+        const FLUSH_BATCH: usize = 10;
         let mut updated_since_flush = 0usize;
 
         for idx in 0..discovered.len() {
-            let icon = get_or_extract_icon(&discovered[idx].launch_target);
-            if let Some(icon) = icon {
-                discovered[idx].icon_base64 = Some(icon);
+            if let Some(png) = get_or_extract_icon_png(&discovered[idx].launch_target) {
+                discovered[idx].icon_png = Some(png);
                 updated_since_flush += 1;
 
                 if updated_since_flush >= FLUSH_BATCH {
                     if let Ok(mut guard) = apps.write() {
                         *guard = discovered.clone();
                     }
-                    if let Some(ref handle) = app_handle {
-                        let _ = handle.emit("cenrust://icons-updated", ());
-                    }
+                    on_update();
                     updated_since_flush = 0;
                 }
             }
@@ -644,9 +626,7 @@ pub fn spawn_background_index(apps: Arc<RwLock<Vec<AppEntry>>>, app_handle: Opti
             if let Ok(mut guard) = apps.write() {
                 *guard = discovered;
             }
-            if let Some(ref handle) = app_handle {
-                let _ = handle.emit("cenrust://icons-updated", ());
-            }
+            on_update();
         }
     });
 }

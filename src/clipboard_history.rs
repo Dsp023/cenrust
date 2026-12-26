@@ -1,8 +1,7 @@
 use crate::indexer::AppEntry;
+use arboard::Clipboard;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
-use tauri::AppHandle;
-use tauri_plugin_clipboard_manager::ClipboardExt;
 
 const MAX_CLIPBOARD_ITEMS: usize = 25;
 const MAX_PREVIEW_CHARS: usize = 72;
@@ -61,7 +60,7 @@ impl ClipboardHistory {
                     subtitle: format!("Clipboard · {char_count} chars · Press Enter to copy"),
                     launch_target: text.clone(),
                     entry_type: "clipboard".to_string(),
-                    icon_base64: None,
+                    icon_png: None,
                 }
             })
             .collect();
@@ -77,22 +76,35 @@ impl ClipboardHistory {
                 subtitle: "Copy text anywhere to capture it (up to 25 snippets)".to_string(),
                 launch_target: String::new(),
                 entry_type: "clipboard".to_string(),
-                icon_base64: None,
+                icon_png: None,
             }];
         }
 
         entries
     }
 
-    pub fn start_watcher(&self, app: AppHandle) {
+    pub fn start_watcher(&self) {
         let history = self.clone();
         std::thread::spawn(move || {
+            let mut clipboard = Clipboard::new().ok();
             loop {
-                if let Ok(text) = app.clipboard().read_text() {
-                    history.record(text);
+                if let Some(ref mut cb) = clipboard {
+                    if let Ok(text) = cb.get_text() {
+                        history.record(text);
+                    }
+                } else {
+                    clipboard = Clipboard::new().ok();
                 }
                 std::thread::sleep(Duration::from_millis(650));
             }
         });
     }
+}
+
+pub fn write_clipboard_text(text: &str) -> Result<(), String> {
+    let mut clipboard =
+        Clipboard::new().map_err(|err| format!("Failed to access clipboard: {err}"))?;
+    clipboard
+        .set_text(text.to_string())
+        .map_err(|err| format!("Failed to copy to clipboard: {err}"))
 }

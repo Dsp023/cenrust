@@ -17,7 +17,11 @@ pub fn count_cached_icons() -> usize {
         .map(|entries| {
             entries
                 .filter_map(Result::ok)
-                .filter(|e| e.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png")))
+                .filter(|e| {
+                    e.path()
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+                })
                 .count()
         })
         .unwrap_or(0)
@@ -53,53 +57,22 @@ fn hash_target_key(target: &str) -> String {
     format!("{hash:016x}")
 }
 
-/// Standard RFC 4648 base64 encoder with padding.
-fn encode_base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-
-    for chunk in input.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = if chunk.len() > 1 { u32::from(chunk[1]) } else { 0 };
-        let b2 = if chunk.len() > 2 { u32::from(chunk[2]) } else { 0 };
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-
-        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(triple & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-
-    out
-}
-
-fn png_bytes_to_data_url(bytes: &[u8]) -> String {
-    format!("data:image/png;base64,{}", encode_base64(bytes))
-}
-
-/// Loads a cached icon data URL if present, otherwise extracts the native Windows icon,
-/// writes it to `%LocalAppData%\Cenrust\icon-cache\`, and returns it as a PNG data URL.
-pub fn get_or_extract_icon(launch_target: &str) -> Option<String> {
+/// Loads cached PNG bytes if present, otherwise extracts the native Windows icon,
+/// writes it to `%LocalAppData%\Cenrust\icon-cache\`, and returns raw PNG bytes.
+pub fn get_or_extract_icon_png(launch_target: &str) -> Option<Vec<u8>> {
     let trimmed = launch_target.trim();
     if trimmed.is_empty() {
         return None;
     }
 
-    let cache_path = icon_cache_dir().map(|dir| dir.join(format!("{}.png", hash_target_key(trimmed))));
+    let cache_path =
+        icon_cache_dir().map(|dir| dir.join(format!("{}.png", hash_target_key(trimmed))));
 
     if let Some(ref path) = cache_path {
         if path.exists() {
             if let Ok(bytes) = fs::read(path) {
                 if !bytes.is_empty() {
-                    return Some(png_bytes_to_data_url(&bytes));
+                    return Some(bytes);
                 }
             }
         }
@@ -111,7 +84,14 @@ pub fn get_or_extract_icon(launch_target: &str) -> Option<String> {
         let _ = fs::write(path, &png_bytes);
     }
 
-    Some(png_bytes_to_data_url(&png_bytes))
+    Some(png_bytes)
+}
+
+/// Decodes raw PNG bytes into `(width, height, rgba_pixels)` for `egui::ColorImage`.
+pub fn decode_png_rgba(png_bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
+    let img = image::load_from_memory(png_bytes).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    Some((w as usize, h as usize, img.into_raw()))
 }
 
 #[cfg(windows)]
@@ -260,7 +240,6 @@ mod win_gdi {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: width as i32,
-                // Negative height requests a top-down DIB.
                 biHeight: -(height as i32),
                 biPlanes: 1,
                 biBitCount: 32,
@@ -290,13 +269,17 @@ mod win_gdi {
         Some((width, height, bgra))
     }
 
-    fn bgra_to_png(width: u32, height: u32, mut pixels: Vec<u8>, mask_bgra: Option<&[u8]>) -> Option<Vec<u8>> {
+    fn bgra_to_png(
+        width: u32,
+        height: u32,
+        mut pixels: Vec<u8>,
+        mask_bgra: Option<&[u8]>,
+    ) -> Option<Vec<u8>> {
         let has_alpha = pixels.chunks_exact(4).any(|px| px[3] != 0);
 
         if !has_alpha {
             if let Some(mask) = mask_bgra {
                 if mask.len() == pixels.len() {
-                    // Legacy icons store transparency in the AND mask (black = opaque, white = transparent).
                     for (px, mpx) in pixels.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
                         px[3] = if mpx[0] == 0 && mpx[1] == 0 && mpx[2] == 0 {
                             255
@@ -315,7 +298,6 @@ mod win_gdi {
                 }
             }
         } else {
-            // Check if the bitmap appears to use premultiplied alpha.
             let seems_premultiplied = pixels
                 .chunks_exact(4)
                 .all(|px| px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3]);
@@ -331,7 +313,6 @@ mod win_gdi {
             }
         }
 
-        // Convert BGRA -> RGBA in place.
         for px in pixels.chunks_exact_mut(4) {
             px.swap(0, 2);
         }

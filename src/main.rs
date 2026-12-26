@@ -1,0 +1,1279 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod clipboard_history;
+mod files;
+mod icons;
+mod indexer;
+mod search;
+mod settings;
+mod settings_ui;
+mod system_actions;
+mod ui_icons;
+mod usage;
+
+use clipboard_history::{write_clipboard_text, ClipboardHistory};
+use eframe::egui::{
+    self, Align2, Color32, ColorImage, CornerRadius, FontId, Id, Key, Margin, Pos2, Rect,
+    RichText, Stroke, TextureHandle, TextureOptions, Vec2, ViewportBuilder, ViewportCommand,
+    ViewportId,
+};
+use files::reveal_in_explorer;
+use global_hotkey::hotkey::HotKey;
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use icons::{clear_cached_icons, decode_png_rgba};
+use indexer::{spawn_background_index, AppEntry};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use search::{launch_detached, run_shell_command, search_items};
+use settings::{
+    config_dir, is_autostart_enabled, load_settings, parse_hotkey, save_settings_to_disk,
+    set_autostart_enabled, CenrustSettings, DEFAULT_CLIPBOARD_HOTKEY, DEFAULT_TOGGLE_HOTKEY,
+};
+use settings_ui::{render_settings_ui, SettingsAction, SettingsViewState};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
+use system_actions::execute_system_action;
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::{Icon as TrayIconImage, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use ui_icons::{draw_magnifying_glass, draw_vector_icon, ORANGE_BRIGHT, ORANGE_DEEP};
+use usage::UsageTracker;
+
+const WINDOW_WIDTH: f32 = 680.0;
+const BAR_HEIGHT: f32 = 58.0;
+const ROW_HEIGHT: f32 = 48.0;
+const ROW_GAP: f32 = 4.0;
+const LIST_PAD: f32 = 12.0;
+const MAX_VISIBLE_HEIGHT: f32 = 560.0;
+
+#[derive(Debug, Clone)]
+enum AppEvent {
+    ToggleLauncher,
+    OpenClipboard,
+    OpenSettings,
+    ToggleAutostart,
+    Quit,
+    AppsUpdated,
+}
+
+#[cfg(windows)]
+mod win_native {
+    use windows::core::w;
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND};
+    use windows::Win32::System::Threading::{AttachThreadInput, CreateMutexW, GetCurrentThreadId};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId,
+        SetForegroundWindow, SetWindowPos, ShowWindow, BringWindowToTop,
+        SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
+    };
+
+    pub struct SingleInstanceGuard(#[allow(dead_code)] HANDLE);
+
+    /// Acquires a named Win32 mutex so only one Cenrust process runs at a time.
+    /// Returns `None` if another instance is already running (and brings it forward).
+    pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
+        let handle = unsafe { CreateMutexW(None, true, w!("Global\\CenrustSingleInstanceMutex")) }
+            .ok()?;
+        let last_err = unsafe { GetLastError() };
+        if last_err == ERROR_ALREADY_EXISTS {
+            unsafe {
+                if let Ok(hwnd) = FindWindowW(None, w!("Cenrust")) {
+                    let _ = ShowWindow(hwnd, SW_SHOW);
+                    let _ = SetForegroundWindow(hwnd);
+                }
+            }
+            return None;
+        }
+        Some(SingleInstanceGuard(handle))
+    }
+
+    pub fn force_foreground(hwnd_raw: isize) {
+        let target = HWND(hwnd_raw as *mut _);
+        unsafe {
+            let fg = GetForegroundWindow();
+            let cur_tid = GetCurrentThreadId();
+            let fg_tid = GetWindowThreadProcessId(fg, None);
+            let attached = fg_tid != 0
+                && fg_tid != cur_tid
+                && AttachThreadInput(fg_tid, cur_tid, true).as_bool();
+            let _ = BringWindowToTop(target);
+            let _ = SetForegroundWindow(target);
+            if attached {
+                let _ = AttachThreadInput(fg_tid, cur_tid, false);
+            }
+        }
+    }
+
+    pub fn hide_hwnd(hwnd_raw: isize) {
+        let target = HWND(hwnd_raw as *mut _);
+        unsafe {
+            let _ = ShowWindow(target, SW_HIDE);
+        }
+    }
+
+    pub fn show_and_center_hwnd(hwnd_raw: isize, logical_width: f32, pixels_per_point: f32) {
+        let target = HWND(hwnd_raw as *mut _);
+        let phys_w = (logical_width * pixels_per_point) as i32;
+        unsafe {
+            let screen_w = GetSystemMetrics(SM_CXSCREEN);
+            let screen_h = GetSystemMetrics(SM_CYSCREEN);
+            let x = (screen_w - phys_w) / 2;
+            let y = ((screen_h as f64) * 0.22) as i32;
+            let _ = SetWindowPos(
+                target,
+                None,
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            let _ = ShowWindow(target, SW_SHOW);
+        }
+        force_foreground(hwnd_raw);
+    }
+}
+
+#[cfg(not(windows))]
+mod win_native {
+    pub struct SingleInstanceGuard;
+    pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
+        Some(SingleInstanceGuard)
+    }
+    pub fn force_foreground(_hwnd_raw: isize) {}
+    pub fn hide_hwnd(_hwnd_raw: isize) {}
+    pub fn show_and_center_hwnd(_hwnd_raw: isize, _logical_width: f32, _ppp: f32) {}
+}
+
+struct CenrustApp {
+    apps: Arc<RwLock<Vec<AppEntry>>>,
+    usage: UsageTracker,
+    clipboard: ClipboardHistory,
+    settings: CenrustSettings,
+    settings_view: Arc<Mutex<SettingsViewState>>,
+    pending_settings_actions: Arc<Mutex<Vec<SettingsAction>>>,
+
+    hotkey_manager: Option<GlobalHotKeyManager>,
+    toggle_hk: Option<HotKey>,
+    clipboard_hk: Option<HotKey>,
+    active_toggle_id: Arc<Mutex<Option<u32>>>,
+    active_clip_id: Arc<Mutex<Option<u32>>>,
+    tray_autostart_item: CheckMenuItem,
+    _tray_icon: Option<TrayIcon>,
+
+    rx: Receiver<AppEvent>,
+    tx: mpsc::Sender<AppEvent>,
+    ctx_slot: Arc<Mutex<Option<egui::Context>>>,
+
+    main_hwnd: Option<isize>,
+    vibrancy_applied: bool,
+    visible: bool,
+    settings_open: Arc<AtomicBool>,
+    opened_at: Instant,
+    was_focused: bool,
+    need_focus_input: bool,
+    select_all_on_focus: bool,
+
+    query: String,
+    results: Vec<AppEntry>,
+    selected_index: usize,
+    confirm_action_id: Option<String>,
+    last_height: f32,
+    icon_textures: HashMap<String, TextureHandle>,
+}
+
+impl CenrustApp {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        initial_settings: CenrustSettings,
+        hotkey_manager: Option<GlobalHotKeyManager>,
+        toggle_hk: Option<HotKey>,
+        clipboard_hk: Option<HotKey>,
+        active_toggle_id: Arc<Mutex<Option<u32>>>,
+        active_clip_id: Arc<Mutex<Option<u32>>>,
+        tray_autostart_item: CheckMenuItem,
+        tray_icon: Option<TrayIcon>,
+        rx: Receiver<AppEvent>,
+        tx: mpsc::Sender<AppEvent>,
+        ctx_slot: Arc<Mutex<Option<egui::Context>>>,
+    ) -> Self {
+        let apps = Arc::new(RwLock::new(Vec::new()));
+        let usage = UsageTracker::load();
+        let clipboard = ClipboardHistory::default();
+        clipboard.start_watcher();
+
+        if let Ok(mut slot) = ctx_slot.lock() {
+            *slot = Some(cc.egui_ctx.clone());
+        }
+
+        // Kick off background app discovery & icon extraction.
+        let notify_tx = tx.clone();
+        let notify_ctx = cc.egui_ctx.clone();
+        spawn_background_index(apps.clone(), move || {
+            let _ = notify_tx.send(AppEvent::AppsUpdated);
+            notify_ctx.request_repaint();
+        });
+
+        let mut visuals = egui::Visuals::dark();
+        visuals.panel_fill = Color32::TRANSPARENT;
+        visuals.window_fill = Color32::TRANSPARENT;
+        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(255, 146, 48, 70);
+        cc.egui_ctx.set_visuals(visuals);
+
+        let settings_view = Arc::new(Mutex::new(SettingsViewState::new(initial_settings.clone())));
+
+        let mut this = Self {
+            apps,
+            usage,
+            clipboard,
+            settings: initial_settings,
+            settings_view,
+            pending_settings_actions: Arc::new(Mutex::new(Vec::new())),
+            hotkey_manager,
+            toggle_hk,
+            clipboard_hk,
+            active_toggle_id,
+            active_clip_id,
+            tray_autostart_item,
+            _tray_icon: tray_icon,
+            rx,
+            tx,
+            ctx_slot,
+            main_hwnd: None,
+            vibrancy_applied: false,
+            visible: false,
+            settings_open: Arc::new(AtomicBool::new(false)),
+            opened_at: Instant::now() - Duration::from_secs(10),
+            was_focused: false,
+            need_focus_input: false,
+            select_all_on_focus: true,
+            query: String::new(),
+            results: Vec::new(),
+            selected_index: 0,
+            confirm_action_id: None,
+            last_height: 0.0,
+            icon_textures: HashMap::new(),
+        };
+
+        this.refresh_search(false);
+        this
+    }
+
+    fn init_hwnd_and_vibrancy(&mut self, frame: &eframe::Frame, ctx: &egui::Context) {
+        if self.main_hwnd.is_some() {
+            return;
+        }
+        if let Ok(wh) = frame.window_handle() {
+            if let RawWindowHandle::Win32(win32) = wh.as_raw() {
+                let raw_hwnd = win32.hwnd.get();
+                self.main_hwnd = Some(raw_hwnd);
+
+                if !self.vibrancy_applied {
+                    let _ = window_vibrancy::apply_acrylic(wh, Some((15, 14, 20, 175)));
+                    self.vibrancy_applied = true;
+                }
+
+                // Start hidden in the system tray until Alt+Space or tray click.
+                if !self.visible {
+                    win_native::hide_hwnd(raw_hwnd);
+                }
+                let _ = ctx;
+            }
+        }
+    }
+
+    fn refresh_search(&mut self, preserve_selection: bool) {
+        let snapshot = self.apps.read().map(|g| g.clone()).unwrap_or_default();
+        let next = search_items(
+            &self.query,
+            &snapshot,
+            &self.usage,
+            &self.clipboard,
+            &self.settings,
+        );
+        self.results = next;
+        if preserve_selection {
+            if self.results.is_empty() {
+                self.selected_index = 0;
+            } else {
+                self.selected_index = self.selected_index.min(self.results.len() - 1);
+            }
+        } else {
+            self.selected_index = 0;
+            self.confirm_action_id = None;
+        }
+    }
+
+    fn show_main(&mut self, ctx: &egui::Context, clipboard_mode: bool) {
+        if clipboard_mode {
+            self.query = "cb ".to_string();
+            self.select_all_on_focus = false;
+        } else {
+            self.select_all_on_focus = true;
+        }
+        self.refresh_search(false);
+        self.visible = true;
+        self.opened_at = Instant::now();
+        self.need_focus_input = true;
+        self.confirm_action_id = None;
+        self.resize_for_results(ctx);
+
+        if let Some(hwnd) = self.main_hwnd {
+            win_native::show_and_center_hwnd(hwnd, WINDOW_WIDTH, ctx.pixels_per_point());
+        } else {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+        }
+        ctx.request_repaint();
+    }
+
+    fn hide_main(&mut self, ctx: &egui::Context) {
+        self.visible = false;
+        self.confirm_action_id = None;
+        self.was_focused = false;
+        if let Some(hwnd) = self.main_hwnd {
+            win_native::hide_hwnd(hwnd);
+        } else {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        }
+    }
+
+    fn toggle_main(&mut self, ctx: &egui::Context) {
+        if self.visible {
+            self.hide_main(ctx);
+        } else {
+            self.show_main(ctx, false);
+        }
+    }
+
+    fn open_settings(&mut self, ctx: &egui::Context) {
+        self.hide_main(ctx);
+        if let Ok(mut sv) = self.settings_view.lock() {
+            sv.draft = self.settings.clone();
+            sv.status_msg = None;
+            let count = self.apps.read().map(|g| g.len()).unwrap_or(0);
+            sv.sync_stats(count);
+        }
+        self.settings_open.store(true, Ordering::SeqCst);
+        ctx.request_repaint();
+    }
+
+    fn resize_for_results(&mut self, ctx: &egui::Context) {
+        let count = self.results.len();
+        let target_h = if count == 0 {
+            BAR_HEIGHT + 4.0
+        } else {
+            (BAR_HEIGHT + (count as f32) * (ROW_HEIGHT + ROW_GAP) + LIST_PAD).min(MAX_VISIBLE_HEIGHT)
+        };
+        if (self.last_height - target_h).abs() > 0.5 {
+            self.last_height = target_h;
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(WINDOW_WIDTH, target_h)));
+        }
+    }
+
+    fn activate_selected(&mut self, ctx: &egui::Context, ctrl_pressed: bool) {
+        let Some(entry) = self.results.get(self.selected_index).cloned() else {
+            return;
+        };
+
+        match entry.entry_type.as_str() {
+            "calculator" | "clipboard" => {
+                if entry.launch_target.is_empty() {
+                    return;
+                }
+                if write_clipboard_text(&entry.launch_target).is_ok() {
+                    self.clipboard.record(entry.launch_target);
+                    self.hide_main(ctx);
+                }
+            }
+            "command" => {
+                if entry.launch_target.is_empty() {
+                    return;
+                }
+                if run_shell_command(&entry.launch_target).is_ok() {
+                    self.hide_main(ctx);
+                }
+            }
+            "web" => {
+                if entry.launch_target.is_empty() {
+                    return;
+                }
+                if launch_detached(&entry.launch_target).is_ok() {
+                    self.hide_main(ctx);
+                }
+            }
+            "file" => {
+                if entry.launch_target.is_empty() {
+                    return;
+                }
+                let ok = if ctrl_pressed {
+                    reveal_in_explorer(&entry.launch_target).is_ok()
+                } else {
+                    launch_detached(&entry.launch_target).is_ok()
+                };
+                if ok {
+                    self.hide_main(ctx);
+                }
+            }
+            "system_action" => {
+                if execute_system_action(&entry.launch_target).is_ok() {
+                    self.usage.record_launch(&entry.launch_target);
+                    self.hide_main(ctx);
+                }
+            }
+            "system_action_confirm" => {
+                if self.confirm_action_id.as_deref() != Some(entry.id.as_str()) {
+                    self.confirm_action_id = Some(entry.id);
+                    return;
+                }
+                self.confirm_action_id = None;
+                if execute_system_action(&entry.launch_target).is_ok() {
+                    self.usage.record_launch(&entry.launch_target);
+                    self.hide_main(ctx);
+                }
+            }
+            "action" => {
+                if entry.launch_target == "reindex" {
+                    self.trigger_reindex(ctx);
+                    self.hide_main(ctx);
+                } else if entry.launch_target == "settings" {
+                    self.open_settings(ctx);
+                }
+            }
+            _ => {
+                if launch_detached(&entry.launch_target).is_ok() {
+                    self.usage.record_launch(&entry.launch_target);
+                    self.hide_main(ctx);
+                }
+            }
+        }
+    }
+
+    fn trigger_reindex(&mut self, ctx: &egui::Context) {
+        let notify_tx = self.tx.clone();
+        let notify_ctx = ctx.clone();
+        spawn_background_index(self.apps.clone(), move || {
+            let _ = notify_tx.send(AppEvent::AppsUpdated);
+            notify_ctx.request_repaint();
+        });
+    }
+
+    fn apply_settings(&mut self, mut next: CenrustSettings) -> Result<(), String> {
+        next.sanitize();
+
+        let new_toggle = parse_hotkey(&next.toggle_hotkey, "Toggle hotkey")?;
+        let new_clip = parse_hotkey(&next.clipboard_hotkey, "Clipboard hotkey")?;
+        if new_toggle == new_clip {
+            return Err("Toggle hotkey and Clipboard hotkey must be different.".to_string());
+        }
+
+        if let Some(ref mgr) = self.hotkey_manager {
+            let toggle_changed = self.toggle_hk != Some(new_toggle);
+            let clip_changed = self.clipboard_hk != Some(new_clip);
+
+            if toggle_changed {
+                if let Some(old) = self.toggle_hk {
+                    let _ = mgr.unregister(old);
+                }
+                if let Err(err) = mgr.register(new_toggle) {
+                    if let Some(old) = self.toggle_hk {
+                        let _ = mgr.register(old);
+                    }
+                    return Err(format!(
+                        "Could not register '{}' — it may already be in use. ({err})",
+                        next.toggle_hotkey
+                    ));
+                }
+            }
+
+            if clip_changed {
+                if let Some(old) = self.clipboard_hk {
+                    let _ = mgr.unregister(old);
+                }
+                if let Err(err) = mgr.register(new_clip) {
+                    if let Some(old) = self.clipboard_hk {
+                        let _ = mgr.register(old);
+                    }
+                    if toggle_changed {
+                        let _ = mgr.unregister(new_toggle);
+                        if let Some(old) = self.toggle_hk {
+                            let _ = mgr.register(old);
+                        }
+                    }
+                    return Err(format!(
+                        "Could not register '{}' — it may already be in use. ({err})",
+                        next.clipboard_hotkey
+                    ));
+                }
+            }
+
+            self.toggle_hk = Some(new_toggle);
+            self.clipboard_hk = Some(new_clip);
+            if let Ok(mut g) = self.active_toggle_id.lock() {
+                *g = Some(new_toggle.id());
+            }
+            if let Ok(mut g) = self.active_clip_id.lock() {
+                *g = Some(new_clip.id());
+            }
+        }
+
+        set_autostart_enabled(next.launch_at_startup)?;
+        self.tray_autostart_item.set_checked(next.launch_at_startup);
+
+        save_settings_to_disk(&next)?;
+        self.settings = next;
+        self.refresh_search(true);
+        Ok(())
+    }
+
+    fn drain_events(&mut self, ctx: &egui::Context) {
+        while let Ok(ev) = self.rx.try_recv() {
+            match ev {
+                AppEvent::ToggleLauncher => self.toggle_main(ctx),
+                AppEvent::OpenClipboard => self.show_main(ctx, true),
+                AppEvent::OpenSettings => self.open_settings(ctx),
+                AppEvent::ToggleAutostart => {
+                    let next_val = !is_autostart_enabled();
+                    if set_autostart_enabled(next_val).is_ok() {
+                        self.tray_autostart_item.set_checked(next_val);
+                        self.settings.launch_at_startup = next_val;
+                        let _ = save_settings_to_disk(&self.settings);
+                        if let Ok(mut sv) = self.settings_view.lock() {
+                            sv.draft.launch_at_startup = next_val;
+                        }
+                    }
+                }
+                AppEvent::AppsUpdated => {
+                    self.refresh_search(true);
+                    if let Ok(mut sv) = self.settings_view.lock() {
+                        let count = self.apps.read().map(|g| g.len()).unwrap_or(0);
+                        sv.sync_stats(count);
+                    }
+                }
+                AppEvent::Quit => {
+                    std::process::exit(0);
+                }
+            }
+        }
+
+        let actions: Vec<SettingsAction> = self
+            .pending_settings_actions
+            .lock()
+            .map(|mut q| q.drain(..).collect())
+            .unwrap_or_default();
+
+        for action in actions {
+            match action {
+                SettingsAction::Save(next) => {
+                    let res = self.apply_settings(next);
+                    if let Ok(mut sv) = self.settings_view.lock() {
+                        match res {
+                            Ok(()) => {
+                                sv.draft = self.settings.clone();
+                                sv.status_msg = Some((false, "Settings saved.".to_string()));
+                            }
+                            Err(err) => {
+                                sv.status_msg = Some((true, err));
+                            }
+                        }
+                    }
+                }
+                SettingsAction::Reset => {
+                    let res = self.apply_settings(CenrustSettings::default());
+                    if let Ok(mut sv) = self.settings_view.lock() {
+                        match res {
+                            Ok(()) => {
+                                sv.draft = self.settings.clone();
+                                sv.status_msg =
+                                    Some((false, "Restored default settings.".to_string()));
+                            }
+                            Err(err) => sv.status_msg = Some((true, err)),
+                        }
+                    }
+                }
+                SettingsAction::Reindex => {
+                    self.trigger_reindex(ctx);
+                    if let Ok(mut sv) = self.settings_view.lock() {
+                        sv.status_msg =
+                            Some((false, "Reindexing apps in the background...".to_string()));
+                    }
+                }
+                SettingsAction::ClearIcons => {
+                    let res = clear_cached_icons();
+                    self.icon_textures.clear();
+                    if let Ok(mut guard) = self.apps.write() {
+                        for entry in guard.iter_mut() {
+                            entry.icon_png = None;
+                        }
+                    }
+                    self.trigger_reindex(ctx);
+                    if let Ok(mut sv) = self.settings_view.lock() {
+                        match res {
+                            Ok(n) => {
+                                sv.status_msg = Some((
+                                    false,
+                                    format!("Cleared {n} cached icons and rebuilding."),
+                                ));
+                            }
+                            Err(err) => sv.status_msg = Some((true, err)),
+                        }
+                    }
+                }
+                SettingsAction::ClearUsage => {
+                    self.usage.clear();
+                    self.refresh_search(true);
+                    if let Ok(mut sv) = self.settings_view.lock() {
+                        sv.status_msg = Some((false, "Usage stats cleared.".to_string()));
+                    }
+                }
+                SettingsAction::OpenConfigFolder => {
+                    if let Some(dir) = config_dir() {
+                        let _ = launch_detached(&dir.to_string_lossy());
+                    }
+                }
+            }
+        }
+    }
+
+    fn get_or_upload_texture(&mut self, ctx: &egui::Context, entry: &AppEntry) -> Option<TextureHandle> {
+        if let Some(tex) = self.icon_textures.get(&entry.id) {
+            return Some(tex.clone());
+        }
+        let png = entry.icon_png.as_ref()?;
+        let (w, h, rgba) = decode_png_rgba(png)?;
+        let img = ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+        let tex = ctx.load_texture(entry.id.clone(), img, TextureOptions::LINEAR);
+        self.icon_textures.insert(entry.id.clone(), tex.clone());
+        Some(tex)
+    }
+
+    fn draw_settings_viewport(&self, ctx: &egui::Context) {
+        if !self.settings_open.load(Ordering::SeqCst) {
+            return;
+        }
+
+        let open_flag = self.settings_open.clone();
+        let view_state = self.settings_view.clone();
+        let pending = self.pending_settings_actions.clone();
+        let main_ctx = ctx.clone();
+
+        let builder = ViewportBuilder::default()
+            .with_title("Cenrust Settings")
+            .with_inner_size([640.0, 520.0])
+            .with_min_inner_size([560.0, 440.0])
+            .with_resizable(true)
+            .with_decorations(true)
+            .with_taskbar(true);
+
+        ctx.show_viewport_deferred(
+            ViewportId::from_hash_of("cenrust-settings-viewport"),
+            builder,
+            move |vp_ctx, _class| {
+                if vp_ctx.input(|i| i.viewport().close_requested()) {
+                    vp_ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                    open_flag.store(false, Ordering::SeqCst);
+                    main_ctx.request_repaint();
+                    return;
+                }
+
+                if let Ok(mut sv) = view_state.lock() {
+                    let actions = render_settings_ui(vp_ctx, &mut sv);
+                    if !actions.is_empty() {
+                        if let Ok(mut q) = pending.lock() {
+                            q.extend(actions);
+                        }
+                        main_ctx.request_repaint();
+                    }
+                }
+            },
+        );
+    }
+
+    fn theme_colors(&self) -> (Color32, Color32, Color32, Color32, Color32) {
+        // (shell_bg, rim_color, inner_highlight, selected_fill, accent_text)
+        match self.settings.theme.as_str() {
+            "obsidian" => (
+                Color32::from_rgba_unmultiplied(18, 18, 22, 238),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 34),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 22),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 24),
+                Color32::from_rgb(245, 245, 248),
+            ),
+            "rust" => (
+                Color32::from_rgba_unmultiplied(24, 15, 12, 232),
+                ORANGE_DEEP,
+                Color32::from_rgba_unmultiplied(255, 165, 80, 50),
+                Color32::from_rgba_unmultiplied(230, 80, 18, 52),
+                Color32::from_rgb(255, 240, 228),
+            ),
+            // Default liquid "glass" theme with smoked dark glass & Rust-orange rim
+            _ => (
+                Color32::from_rgba_unmultiplied(15, 14, 20, 175),
+                ORANGE_BRIGHT,
+                Color32::from_rgba_unmultiplied(255, 200, 140, 48),
+                Color32::from_rgba_unmultiplied(255, 146, 48, 34),
+                Color32::from_rgb(250, 248, 245),
+            ),
+        }
+    }
+}
+
+impl eframe::App for CenrustApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if let Ok(mut slot) = self.ctx_slot.lock() {
+            *slot = Some(ctx.clone());
+        }
+
+        self.init_hwnd_and_vibrancy(frame, ctx);
+        self.drain_events(ctx);
+        self.draw_settings_viewport(ctx);
+
+        // Blur-to-hide guard with 150ms post-open grace period.
+        if self.visible && self.settings.hide_on_blur {
+            let focused = ctx.input(|i| i.focused);
+            if focused {
+                self.was_focused = true;
+            } else if self.was_focused && self.opened_at.elapsed() > Duration::from_millis(150) {
+                self.hide_main(ctx);
+            }
+        }
+
+        // Handle keyboard navigation before rendering input.
+        if self.visible {
+            let (down, up, enter, ctrl_enter, escape) = ctx.input(|i| {
+                let ctrl = i.modifiers.ctrl || i.modifiers.command;
+                (
+                    i.key_pressed(Key::ArrowDown) || (ctrl && i.key_pressed(Key::N)),
+                    i.key_pressed(Key::ArrowUp) || (ctrl && i.key_pressed(Key::P)),
+                    i.key_pressed(Key::Enter) && !ctrl,
+                    i.key_pressed(Key::Enter) && ctrl,
+                    i.key_pressed(Key::Escape),
+                )
+            });
+
+            if down && !self.results.is_empty() {
+                self.confirm_action_id = None;
+                self.selected_index = (self.selected_index + 1) % self.results.len();
+            } else if up && !self.results.is_empty() {
+                self.confirm_action_id = None;
+                self.selected_index =
+                    (self.selected_index + self.results.len() - 1) % self.results.len();
+            } else if ctrl_enter {
+                self.activate_selected(ctx, true);
+            } else if enter {
+                self.activate_selected(ctx, false);
+            } else if escape {
+                if self.confirm_action_id.is_some() {
+                    self.confirm_action_id = None;
+                } else if !self.query.is_empty() {
+                    self.query.clear();
+                    self.refresh_search(false);
+                } else {
+                    self.hide_main(ctx);
+                }
+            }
+        }
+
+        self.resize_for_results(ctx);
+
+        let (shell_bg, rim_color, top_highlight, selected_fill, accent_text) = self.theme_colors();
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(Margin::same(2)))
+            .show(ctx, |ui| {
+                let full_rect = ui.available_rect_before_wrap();
+                let painter = ui.painter().clone();
+                let radius = CornerRadius::same(20);
+
+                // Smoked-glass shell
+                painter.rect_filled(full_rect, radius, shell_bg);
+
+                // Warm orange outer rim glow (liquid glass gradient effect)
+                if self.settings.theme != "obsidian" {
+                    let glow_stroke = Stroke::new(
+                        3.0_f32,
+                        Color32::from_rgba_unmultiplied(ORANGE_DEEP.r(), ORANGE_DEEP.g(), ORANGE_DEEP.b(), 42),
+                    );
+                    painter.rect_stroke(full_rect.shrink(1.0), radius, glow_stroke, egui::StrokeKind::Inside);
+                }
+                painter.rect_stroke(
+                    full_rect,
+                    radius,
+                    Stroke::new(1.25_f32, rim_color),
+                    egui::StrokeKind::Inside,
+                );
+
+                // Soft inner top highlight bar
+                let highlight_rect = Rect::from_min_max(
+                    Pos2::new(full_rect.left() + 20.0, full_rect.top() + 1.5),
+                    Pos2::new(full_rect.right() - 20.0, full_rect.top() + 2.8),
+                );
+                painter.rect_filled(highlight_rect, CornerRadius::same(1), top_highlight);
+
+                // Top search bar
+                let bar_rect = Rect::from_min_size(
+                    full_rect.min,
+                    Vec2::new(full_rect.width(), BAR_HEIGHT),
+                );
+
+                let icon_rect = Rect::from_center_size(
+                    Pos2::new(bar_rect.left() + 28.0, bar_rect.center().y),
+                    Vec2::splat(20.0),
+                );
+                let glass_color = if self.settings.theme == "obsidian" {
+                    Color32::from_gray(180)
+                } else {
+                    ORANGE_BRIGHT
+                };
+                draw_magnifying_glass(&painter, icon_rect, glass_color);
+
+                // Search TextEdit
+                let input_rect = Rect::from_min_max(
+                    Pos2::new(bar_rect.left() + 50.0, bar_rect.top() + 13.0),
+                    Pos2::new(bar_rect.right() - 78.0, bar_rect.bottom() - 13.0),
+                );
+                let input_id = Id::new("cenrust-search-input");
+                let mut query_changed = false;
+                ui.scope_builder(egui::UiBuilder::new().max_rect(input_rect), |ui| {
+                    let edit = egui::TextEdit::singleline(&mut self.query)
+                        .id(input_id)
+                        .frame(false)
+                        .font(FontId::proportional(17.5))
+                        .text_color(accent_text)
+                        .hint_text(
+                            RichText::new("Search apps, files, commands, or math...")
+                                .color(Color32::from_gray(125)),
+                        )
+                        .desired_width(input_rect.width());
+
+                    let resp = ui.add(edit);
+                    if self.need_focus_input {
+                        resp.request_focus();
+                        if self.select_all_on_focus {
+                            if let Some(mut state) = egui::TextEdit::load_state(ctx, input_id) {
+                                let ccursor = egui::text::CCursor::new(self.query.chars().count());
+                                state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                                    egui::text::CCursor::new(0),
+                                    ccursor,
+                                )));
+                                state.store(ctx, input_id);
+                            }
+                        }
+                        self.need_focus_input = false;
+                    }
+                    if resp.changed() {
+                        query_changed = true;
+                    }
+                });
+
+                if query_changed {
+                    self.refresh_search(false);
+                }
+
+                // Right badge
+                let badge_label = if self.query.is_empty() { "Cenrust" } else { "ESC" };
+                let badge_rect = Rect::from_center_size(
+                    Pos2::new(bar_rect.right() - 38.0, bar_rect.center().y),
+                    Vec2::new(54.0, 22.0),
+                );
+                painter.rect_filled(
+                    badge_rect,
+                    CornerRadius::same(6),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 14),
+                );
+                painter.rect_stroke(
+                    badge_rect,
+                    CornerRadius::same(6),
+                    Stroke::new(1.0_f32, Color32::from_white_alpha(28)),
+                    egui::StrokeKind::Inside,
+                );
+                painter.text(
+                    badge_rect.center(),
+                    Align2::CENTER_CENTER,
+                    badge_label,
+                    FontId::proportional(10.5),
+                    Color32::from_gray(180),
+                );
+
+                // Results list
+                if !self.results.is_empty() {
+                    let div_y = bar_rect.bottom();
+                    painter.line_segment(
+                        [
+                            Pos2::new(full_rect.left() + 12.0, div_y),
+                            Pos2::new(full_rect.right() - 12.0, div_y),
+                        ],
+                        Stroke::new(1.0_f32, Color32::from_white_alpha(22)),
+                    );
+
+                    let list_rect = Rect::from_min_max(
+                        Pos2::new(full_rect.left() + 8.0, div_y + 6.0),
+                        Pos2::new(full_rect.right() - 8.0, full_rect.bottom() - 6.0),
+                    );
+
+                    let mut clicked_index: Option<usize> = None;
+
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            let entries = self.results.clone();
+                            for (idx, entry) in entries.iter().enumerate() {
+                                let is_selected = idx == self.selected_index;
+                                let is_confirming =
+                                    self.confirm_action_id.as_deref() == Some(entry.id.as_str());
+
+                                let (row_rect, resp) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width(), ROW_HEIGHT),
+                                    egui::Sense::click(),
+                                );
+
+                                if resp.hovered() && idx != self.selected_index {
+                                    self.selected_index = idx;
+                                    self.confirm_action_id = None;
+                                }
+                                if resp.clicked() {
+                                    clicked_index = Some(idx);
+                                }
+
+                                let row_painter = ui.painter();
+                                if is_confirming {
+                                    row_painter.rect_filled(
+                                        row_rect,
+                                        CornerRadius::same(11),
+                                        Color32::from_rgba_unmultiplied(239, 68, 68, 48),
+                                    );
+                                    row_painter.rect_stroke(
+                                        row_rect,
+                                        CornerRadius::same(11),
+                                        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(248, 113, 113, 120)),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                } else if is_selected {
+                                    row_painter.rect_filled(
+                                        row_rect,
+                                        CornerRadius::same(11),
+                                        selected_fill,
+                                    );
+                                    row_painter.rect_stroke(
+                                        row_rect,
+                                        CornerRadius::same(11),
+                                        Stroke::new(
+                                            1.0_f32,
+                                            if self.settings.theme == "obsidian" {
+                                                Color32::from_white_alpha(28)
+                                            } else {
+                                                Color32::from_rgba_unmultiplied(255, 146, 48, 70)
+                                            },
+                                        ),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
+
+                                // Icon (extracted native PNG texture OR smoked-glass orange vector SVG)
+                                let icon_box = Rect::from_center_size(
+                                    Pos2::new(row_rect.left() + 26.0, row_rect.center().y),
+                                    Vec2::splat(28.0),
+                                );
+                                if let Some(tex) = self.get_or_upload_texture(ctx, entry) {
+                                    row_painter.image(
+                                        tex.id(),
+                                        icon_box,
+                                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                        Color32::WHITE,
+                                    );
+                                } else {
+                                    draw_vector_icon(row_painter, icon_box, entry);
+                                }
+
+                                // Text
+                                let title = if is_confirming {
+                                    format!("Confirm {}?", entry.name)
+                                } else {
+                                    entry.name.clone()
+                                };
+                                let subtitle = if is_confirming {
+                                    "Press Enter again to execute · Esc to cancel".to_string()
+                                } else {
+                                    entry.subtitle.clone()
+                                };
+
+                                let title_color = if is_confirming {
+                                    Color32::from_rgb(254, 202, 202)
+                                } else if entry.entry_type == "calculator" {
+                                    Color32::from_rgb(134, 239, 172)
+                                } else {
+                                    accent_text
+                                };
+                                let sub_color = if is_confirming {
+                                    Color32::from_rgb(252, 165, 165)
+                                } else {
+                                    Color32::from_gray(145)
+                                };
+
+                                row_painter.text(
+                                    Pos2::new(row_rect.left() + 52.0, row_rect.center().y - 7.0),
+                                    Align2::LEFT_CENTER,
+                                    title,
+                                    FontId::proportional(13.5),
+                                    title_color,
+                                );
+                                row_painter.text(
+                                    Pos2::new(row_rect.left() + 52.0, row_rect.center().y + 9.0),
+                                    Align2::LEFT_CENTER,
+                                    subtitle,
+                                    FontId::proportional(11.0),
+                                    sub_color,
+                                );
+
+                                // Right hint
+                                if is_selected {
+                                    let hint = if is_confirming {
+                                        "Confirm ↵"
+                                    } else {
+                                        match entry.entry_type.as_str() {
+                                            "calculator" | "clipboard" => "Copy ↵",
+                                            "command" | "system_action" | "system_action_confirm" => "Run ↵",
+                                            "web" => "Search ↵",
+                                            "file" => "Open ↵ · Reveal ^↵",
+                                            "action" if entry.launch_target == "settings" => "Configure ↵",
+                                            "action" => "Reindex ↵",
+                                            _ => "Open ↵",
+                                        }
+                                    };
+                                    row_painter.text(
+                                        Pos2::new(row_rect.right() - 12.0, row_rect.center().y),
+                                        Align2::RIGHT_CENTER,
+                                        hint,
+                                        FontId::proportional(10.5),
+                                        if is_confirming {
+                                            Color32::from_rgb(254, 202, 202)
+                                        } else {
+                                            Color32::from_gray(175)
+                                        },
+                                    );
+                                }
+
+                                ui.add_space(ROW_GAP);
+                            }
+                        });
+                    });
+
+                    if let Some(idx) = clicked_index {
+                        self.selected_index = idx;
+                        let ctrl = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
+                        self.activate_selected(ctx, ctrl);
+                    }
+                }
+            });
+    }
+}
+
+fn load_embedded_icon() -> Option<(Vec<u8>, u32, u32)> {
+    let bytes = include_bytes!("../app-icon.png");
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    Some((img.into_raw(), w, h))
+}
+
+fn main() -> eframe::Result<()> {
+    // Enforce single instance via Win32 CreateMutexW.
+    let _instance_guard = match win_native::acquire_single_instance() {
+        Some(g) => g,
+        None => return Ok(()),
+    };
+
+    let mut initial_settings = load_settings();
+    initial_settings.launch_at_startup = is_autostart_enabled();
+
+    // Load embedded crab icon for both window and tray icon.
+    let embedded_icon = load_embedded_icon();
+    let viewport_icon = embedded_icon.as_ref().map(|(rgba, w, h)| {
+        Arc::new(egui::IconData {
+            rgba: rgba.clone(),
+            width: *w,
+            height: *h,
+        })
+    });
+    let tray_icon_img = embedded_icon.as_ref().and_then(|(rgba, w, h)| {
+        TrayIconImage::from_rgba(rgba.clone(), *w, *h).ok()
+    });
+
+    // Build system tray menu.
+    let menu = Menu::new();
+    let toggle_item = MenuItem::with_id("toggle", "Toggle Cenrust", true, None);
+    let settings_item = MenuItem::with_id("settings", "Settings...", true, None);
+    let autostart_item = CheckMenuItem::with_id(
+        "autostart",
+        "Launch at Windows Startup",
+        true,
+        initial_settings.launch_at_startup,
+        None,
+    );
+    let sep = PredefinedMenuItem::separator();
+    let quit_item = MenuItem::with_id("quit", "Quit", true, None);
+    let _ = menu.append_items(&[
+        &toggle_item,
+        &settings_item,
+        &autostart_item,
+        &sep,
+        &quit_item,
+    ]);
+
+    let mut tray_builder = TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_tooltip("Cenrust")
+        .with_menu_on_left_click(false);
+    if let Some(icon) = tray_icon_img {
+        tray_builder = tray_builder.with_icon(icon);
+    }
+    let tray_icon = tray_builder.build().ok();
+
+    // Register global hotkeys.
+    let hotkey_manager = GlobalHotKeyManager::new().ok();
+    let toggle_hk = parse_hotkey(&initial_settings.toggle_hotkey, "Toggle hotkey")
+        .or_else(|_| parse_hotkey(DEFAULT_TOGGLE_HOTKEY, "Toggle hotkey"))
+        .ok();
+    let clipboard_hk = parse_hotkey(&initial_settings.clipboard_hotkey, "Clipboard hotkey")
+        .or_else(|_| parse_hotkey(DEFAULT_CLIPBOARD_HOTKEY, "Clipboard hotkey"))
+        .ok();
+
+    let active_toggle_id = Arc::new(Mutex::new(None::<u32>));
+    let active_clip_id = Arc::new(Mutex::new(None::<u32>));
+
+    let registered_toggle = toggle_hk.filter(|hk| {
+        hotkey_manager
+            .as_ref()
+            .is_some_and(|mgr| mgr.register(*hk).is_ok())
+    });
+    let registered_clip = clipboard_hk.filter(|hk| {
+        hotkey_manager
+            .as_ref()
+            .is_some_and(|mgr| mgr.register(*hk).is_ok())
+    });
+
+    if let Ok(mut g) = active_toggle_id.lock() {
+        *g = registered_toggle.map(|h| h.id());
+    }
+    if let Ok(mut g) = active_clip_id.lock() {
+        *g = registered_clip.map(|h| h.id());
+    }
+
+    let (tx, rx) = mpsc::channel::<AppEvent>();
+    let ctx_slot: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
+
+    // Background thread polling tray clicks, tray menu events, and global hotkeys.
+    {
+        let ev_tx = tx.clone();
+        let ev_ctx = ctx_slot.clone();
+        let toggle_id_ref = active_toggle_id.clone();
+        let clip_id_ref = active_clip_id.clone();
+        let toggle_menu_id = toggle_item.id().clone();
+        let settings_menu_id = settings_item.id().clone();
+        let autostart_menu_id = autostart_item.id().clone();
+        let quit_menu_id = quit_item.id().clone();
+
+        std::thread::spawn(move || {
+            let menu_rx = MenuEvent::receiver();
+            let tray_rx = TrayIconEvent::receiver();
+            let hk_rx = GlobalHotKeyEvent::receiver();
+
+            let wake = || {
+                if let Ok(slot) = ev_ctx.lock() {
+                    if let Some(ref c) = *slot {
+                        c.request_repaint();
+                    }
+                }
+            };
+
+            loop {
+                while let Ok(ev) = menu_rx.try_recv() {
+                    if ev.id == toggle_menu_id {
+                        let _ = ev_tx.send(AppEvent::ToggleLauncher);
+                        wake();
+                    } else if ev.id == settings_menu_id {
+                        let _ = ev_tx.send(AppEvent::OpenSettings);
+                        wake();
+                    } else if ev.id == autostart_menu_id {
+                        let _ = ev_tx.send(AppEvent::ToggleAutostart);
+                        wake();
+                    } else if ev.id == quit_menu_id {
+                        let _ = ev_tx.send(AppEvent::Quit);
+                        wake();
+                    }
+                }
+
+                while let Ok(ev) = tray_rx.try_recv() {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = ev
+                    {
+                        let _ = ev_tx.send(AppEvent::ToggleLauncher);
+                        wake();
+                    }
+                }
+
+                while let Ok(ev) = hk_rx.try_recv() {
+                    if ev.state == HotKeyState::Pressed {
+                        let tid = toggle_id_ref.lock().ok().and_then(|g| *g);
+                        let cid = clip_id_ref.lock().ok().and_then(|g| *g);
+                        if tid == Some(ev.id) {
+                            let _ = ev_tx.send(AppEvent::ToggleLauncher);
+                            wake();
+                        } else if cid == Some(ev.id) {
+                            let _ = ev_tx.send(AppEvent::OpenClipboard);
+                            wake();
+                        }
+                    }
+                }
+
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+    }
+
+    let mut viewport = ViewportBuilder::default()
+        .with_title("Cenrust")
+        .with_inner_size([WINDOW_WIDTH, BAR_HEIGHT + 4.0])
+        .with_transparent(true)
+        .with_decorations(false)
+        .with_always_on_top()
+        .with_taskbar(false)
+        .with_resizable(false);
+
+    if let Some(icon) = viewport_icon {
+        viewport = viewport.with_icon(icon);
+    }
+
+    let native_options = eframe::NativeOptions {
+        viewport,
+        renderer: eframe::Renderer::Glow,
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "Cenrust",
+        native_options,
+        Box::new(move |cc| {
+            Ok(Box::new(CenrustApp::new(
+                cc,
+                initial_settings,
+                hotkey_manager,
+                registered_toggle,
+                registered_clip,
+                active_toggle_id,
+                active_clip_id,
+                autostart_item,
+                tray_icon,
+                rx,
+                tx,
+                ctx_slot,
+            )))
+        }),
+    )
+}

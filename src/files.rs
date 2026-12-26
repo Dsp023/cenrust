@@ -38,7 +38,7 @@ fn path_to_entry(path: &Path) -> Option<AppEntry> {
         subtitle,
         launch_target: full,
         entry_type: "file".to_string(),
-        icon_base64: None,
+        icon_png: None,
     })
 }
 
@@ -176,7 +176,7 @@ pub fn search_files_sync(
             subtitle: "Type a filename after 'f ' (uses Everything es.exe if installed)".to_string(),
             launch_target: String::new(),
             entry_type: "file".to_string(),
-            icon_base64: None,
+            icon_png: None,
         }];
     }
 
