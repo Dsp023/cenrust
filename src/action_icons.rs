@@ -1,29 +1,48 @@
 use crate::indexer::AppEntry;
-use crate::theme::{ACCENT_ICON_ACTIVE, ICON_INACTIVE};
+use crate::theme::{TEXT_PRIMARY, TEXT_SECONDARY};
 use eframe::egui::{self, Color32, CornerRadius, Painter, Pos2, Rect, Stroke, Vec2};
 use std::f32::consts::{PI, TAU};
 
-/// Draws a crisp 16px single-weight magnifying glass glyph.
 pub fn draw_magnifying_glass(painter: &Painter, center: Pos2, size: f32, color: Color32) {
     let r = size * 0.34;
     let c = center - Vec2::new(size * 0.09, size * 0.09);
-    let stroke = Stroke::new(1.5_f32, color);
+    let stroke = Stroke::new(1.6_f32, color);
     painter.circle_stroke(c, r, stroke);
     let dir = Vec2::new(0.707, 0.707);
     painter.line_segment([c + dir * r, c + dir * (r + size * 0.25)], stroke);
 }
 
-/// Draws a bare 17px single-weight (1.5px) stroke glyph for built-in non-app actions
-/// without any box, border, or gradient background.
-pub fn draw_action_icon(painter: &Painter, center: Pos2, entry: &AppEntry, selected: bool) {
-    let color = if selected {
-        ACCENT_ICON_ACTIVE
+/// Soft frosted glass rounded tile with delicate hairline rim and crisp monochrome white glyph,
+/// matching the airy blurred-glass look.
+pub fn draw_action_icon(painter: &Painter, rect: Rect, entry: &AppEntry, selected: bool) {
+    let radius = CornerRadius::same(8);
+    let tile_bg = if selected {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 42)
     } else {
-        ICON_INACTIVE
+        Color32::from_rgba_unmultiplied(255, 255, 255, 22)
     };
-    let stroke = Stroke::new(1.5_f32, color);
-    let s = 7.4_f32; // ~17px visual glyph footprint
-    let c = center;
+    let tile_stroke = if selected {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 68)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 34)
+    };
+    let glyph_color = if selected {
+        TEXT_PRIMARY
+    } else {
+        TEXT_SECONDARY
+    };
+
+    painter.rect_filled(rect, radius, tile_bg);
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0_f32, tile_stroke),
+        egui::StrokeKind::Inside,
+    );
+
+    let c = rect.center();
+    let s = rect.width().min(rect.height()) * 0.26;
+    let stroke = Stroke::new(1.45_f32, glyph_color);
 
     match entry.id.as_str() {
         "sys:lock" => {
@@ -76,7 +95,7 @@ pub fn draw_action_icon(painter: &Painter, center: Pos2, entry: &AppEntry, selec
         "sys:control" => {
             for (dx, knob) in [(-s * 0.56, -0.25_f32), (0.0, 0.30_f32), (s * 0.56, -0.40_f32)] {
                 painter.line_segment([c + Vec2::new(dx, -s * 0.78), c + Vec2::new(dx, s * 0.78)], stroke);
-                painter.circle_filled(c + Vec2::new(dx, s * knob), 2.1, color);
+                painter.circle_filled(c + Vec2::new(dx, s * knob), 2.1, glyph_color);
             }
         }
         "sys:security" => {
@@ -154,7 +173,7 @@ pub fn draw_action_icon(painter: &Painter, center: Pos2, entry: &AppEntry, selec
             "color_picker" => {
                 painter.line_segment([c + Vec2::new(-s * 0.56, s * 0.56), c + Vec2::new(s * 0.26, -s * 0.26)], stroke);
                 painter.line_segment([c + Vec2::new(s * 0.0, -s * 0.56), c + Vec2::new(s * 0.56, 0.0)], stroke);
-                painter.circle_filled(c + Vec2::new(s * 0.42, -s * 0.42), 2.2, color);
+                painter.circle_filled(c + Vec2::new(s * 0.42, -s * 0.42), 2.2, glyph_color);
             }
             "action" => {
                 draw_arc(painter, c, s * 0.74, 0.35, 5.65, stroke);
@@ -175,7 +194,7 @@ pub fn draw_action_icon(painter: &Painter, center: Pos2, entry: &AppEntry, selec
                     egui::Align2::CENTER_CENTER,
                     letter,
                     egui::FontId::proportional(13.0),
-                    color,
+                    glyph_color,
                 );
             }
         },

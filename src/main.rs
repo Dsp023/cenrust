@@ -45,9 +45,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use system_actions::execute_system_action;
 use theme::{
-    apply_clean_visuals, install_windows_fonts, palette_for, DANGER, TEXT_FOOTER_KEY,
-    TEXT_FOOTER_LABEL, TEXT_META, TEXT_PLACEHOLDER, TEXT_ROW_ACTIVE, TEXT_ROW_INACTIVE,
-    TEXT_SEARCH,
+    apply_clean_visuals, install_windows_fonts, palette_for, DANGER, TEXT_MUTED,
+    TEXT_PLACEHOLDER, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{
@@ -57,12 +56,24 @@ use usage::UsageTracker;
 use window_switcher::focus_window;
 
 const WINDOW_WIDTH: f32 = 680.0;
-const SEARCH_ROW_HEIGHT: f32 = 56.0;
-const ROW_HEIGHT: f32 = 44.0;
-const LIST_PAD_Y: f32 = 6.0;
-const FOOTER_HEIGHT: f32 = 30.0;
+const HEADER_PAD_TOP: f32 = 14.0;
+const SEARCH_PILL_HEIGHT: f32 = 42.0;
+const CHIPS_ROW_HEIGHT: f32 = 34.0;
+const ROW_HEIGHT: f32 = 48.0;
+const ROW_GAP: f32 = 3.0;
+const LIST_PAD_BOTTOM: f32 = 12.0;
 const TOAST_HEIGHT: f32 = 26.0;
-const MAX_VISIBLE_HEIGHT: f32 = 540.0;
+const MAX_VISIBLE_HEIGHT: f32 = 580.0;
+
+const MODE_CHIPS: &[(&str, &str)] = &[
+    ("Apps", ""),
+    ("Files", "f "),
+    ("Windows", "w "),
+    ("Ports", "port "),
+    ("Clipboard", "cb "),
+    ("GitHub", "!gh "),
+    ("Settings", "cenrust settings"),
+];
 
 #[derive(Debug, Clone)]
 enum AppEvent {
@@ -82,6 +93,10 @@ mod win_native {
     use windows::Win32::Foundation::{
         CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, WPARAM,
     };
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWCP_ROUND, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
+    };
     use windows::Win32::System::Threading::{
         AttachThreadInput, CreateEventW, CreateMutexW, GetCurrentThreadId, OpenEventW, SetEvent,
         WaitForSingleObject, EVENT_MODIFY_STATE,
@@ -96,6 +111,26 @@ mod win_native {
     pub struct SingleInstanceGuard(#[allow(dead_code)] HANDLE, #[allow(dead_code)] Option<HANDLE>);
 
     const SHOW_EVENT_NAME: windows::core::PCWSTR = w!("Global\\CenrustShowEvent");
+
+    pub fn apply_dwm_rounded_dark(hwnd_raw: isize) {
+        let target = HWND(hwnd_raw as *mut _);
+        unsafe {
+            let corner = DWMWCP_ROUND.0 as u32;
+            let _ = DwmSetWindowAttribute(
+                target,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &corner as *const _ as *const _,
+                std::mem::size_of::<u32>() as u32,
+            );
+            let dark: u32 = 1;
+            let _ = DwmSetWindowAttribute(
+                target,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark as *const _ as *const _,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
 
     pub fn acquire_single_instance() -> Option<(SingleInstanceGuard, Option<isize>)> {
         let mutex =
@@ -202,6 +237,7 @@ mod win_native {
 #[cfg(not(windows))]
 mod win_native {
     pub struct SingleInstanceGuard;
+    pub fn apply_dwm_rounded_dark(_hwnd_raw: isize) {}
     pub fn acquire_single_instance() -> Option<(SingleInstanceGuard, Option<isize>)> {
         Some((SingleInstanceGuard, None))
     }
@@ -223,25 +259,21 @@ mod win_native {
     pub fn show_and_center_hwnd(_hwnd_raw: isize, _logical_width: f32, _ppp: f32) {}
 }
 
-fn row_category_label(entry: &AppEntry, is_confirming: bool) -> &'static str {
+fn row_right_hint(entry: &AppEntry, is_confirming: bool) -> &'static str {
     if is_confirming {
-        return "Confirm Enter";
+        return "Confirm ↵";
     }
     match entry.entry_type.as_str() {
-        "system" | "system_shortcut" => "System",
-        "system_action" | "system_action_confirm" => "Action",
-        "window" => "Window",
-        "port_kill" => "Port",
-        "file" => "File",
-        "clipboard" => "Clipboard",
-        "calculator" => "Math",
-        "dev_copy" => "Copy",
-        "color_picker" => "Color",
-        "command" => "Shell",
-        "web" => "Web",
-        "action" if entry.launch_target == "settings" => "Settings",
-        "action" => "Reload",
-        _ => "App",
+        "calculator" | "clipboard" | "dev_copy" => "Copy ↵",
+        "color_picker" => "Pick ↵",
+        "window" => "Focus ↵",
+        "port_kill" => "Kill ↵",
+        "command" | "system_action" | "system_action_confirm" => "Run ↵",
+        "web" => "Search ↵",
+        "file" => "Open ↵ · ^↵ Reveal",
+        "action" if entry.launch_target == "settings" => "Settings ↵",
+        "action" => "Reload ↵",
+        _ => "Open ↵",
     }
 }
 
@@ -268,7 +300,7 @@ struct CenrustApp {
     shared_hwnd: Arc<AtomicIsize>,
 
     main_hwnd: Option<isize>,
-    vibrancy_applied: bool,
+    applied_theme: String,
     visible: bool,
     settings_open: Arc<AtomicBool>,
     opened_at: Instant,
@@ -313,10 +345,9 @@ impl CenrustApp {
             *slot = Some(cc.egui_ctx.clone());
         }
 
-        // Load native Windows 11 typography and strip stock egui widget chrome.
         install_windows_fonts(&cc.egui_ctx);
         let p = palette_for(&initial_settings.theme);
-        apply_clean_visuals(&cc.egui_ctx, Color32::TRANSPARENT, p.accent);
+        apply_clean_visuals(&cc.egui_ctx, Color32::TRANSPARENT, p.caret);
 
         let notify_tx = tx.clone();
         let notify_ctx = cc.egui_ctx.clone();
@@ -347,7 +378,7 @@ impl CenrustApp {
             ctx_slot,
             shared_hwnd,
             main_hwnd: None,
-            vibrancy_applied: false,
+            applied_theme: String::new(),
             visible: true,
             settings_open: Arc::new(AtomicBool::new(false)),
             opened_at: Instant::now(),
@@ -372,22 +403,25 @@ impl CenrustApp {
     }
 
     fn init_hwnd_and_vibrancy(&mut self, frame: &eframe::Frame, ctx: &egui::Context) {
-        if self.main_hwnd.is_some() {
-            return;
-        }
         if let Ok(wh) = frame.window_handle() {
             if let RawWindowHandle::Win32(win32) = wh.as_raw() {
                 let raw_hwnd = win32.hwnd.get();
-                self.main_hwnd = Some(raw_hwnd);
-                self.shared_hwnd.store(raw_hwnd, Ordering::SeqCst);
-
-                if !self.vibrancy_applied {
-                    let _ = window_vibrancy::apply_acrylic(wh, Some((18, 18, 21, 210)));
-                    self.vibrancy_applied = true;
+                let first_init = self.main_hwnd.is_none();
+                if first_init {
+                    self.main_hwnd = Some(raw_hwnd);
+                    self.shared_hwnd.store(raw_hwnd, Ordering::SeqCst);
+                    win_native::apply_dwm_rounded_dark(raw_hwnd);
+                    self.opened_at = Instant::now();
+                    win_native::show_and_center_hwnd(raw_hwnd, WINDOW_WIDTH, ctx.pixels_per_point());
                 }
 
-                self.opened_at = Instant::now();
-                win_native::show_and_center_hwnd(raw_hwnd, WINDOW_WIDTH, ctx.pixels_per_point());
+                // Apply (or live-update) Windows 11 Acrylic blur tint when theme changes.
+                if self.applied_theme != self.settings.theme {
+                    let p = palette_for(&self.settings.theme);
+                    let _ = window_vibrancy::clear_acrylic(wh);
+                    let _ = window_vibrancy::apply_acrylic(wh, Some(p.acrylic_tint));
+                    self.applied_theme = self.settings.theme.clone();
+                }
             }
         }
     }
@@ -470,9 +504,10 @@ impl CenrustApp {
         let list_h = if count == 0 {
             0.0
         } else {
-            (count as f32) * ROW_HEIGHT + LIST_PAD_Y * 2.0
+            (count as f32) * (ROW_HEIGHT + ROW_GAP) + 8.0
         };
-        let target_h = (SEARCH_ROW_HEIGHT + list_h + FOOTER_HEIGHT + toast_h).min(MAX_VISIBLE_HEIGHT);
+        let target_h = (HEADER_PAD_TOP + SEARCH_PILL_HEIGHT + 10.0 + CHIPS_ROW_HEIGHT + toast_h + list_h + LIST_PAD_BOTTOM)
+            .min(MAX_VISIBLE_HEIGHT);
         if (self.last_height - target_h).abs() > 0.5 {
             self.last_height = target_h;
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(WINDOW_WIDTH, target_h)));
@@ -766,9 +801,7 @@ impl CenrustApp {
                     self.trigger_reindex(ctx);
                     if let Ok(mut sv) = self.settings_view.lock() {
                         match res {
-                            Ok(n) => {
-                                sv.status_msg = Some((false, format!("Cleared {n} icons.")));
-                            }
+                            Ok(n) => sv.status_msg = Some((false, format!("Cleared {n} icons."))),
                             Err(err) => sv.status_msg = Some((true, err)),
                         }
                     }
@@ -915,47 +948,55 @@ impl eframe::App for CenrustApp {
 
         self.resize_for_results(ctx);
 
-        let palette = palette_for(&self.settings.theme);
+        let p = palette_for(&self.settings.theme);
 
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(Margin::ZERO))
             .show(ctx, |ui| {
                 let full_rect = ui.available_rect_before_wrap();
                 let painter = ui.painter().clone();
-                let radius = CornerRadius::same(14);
+                let outer_radius = CornerRadius::same(14);
 
-                // Crisp Windows 11 dark charcoal glass shell (no heavy border or glow)
-                painter.rect_filled(full_rect, radius, palette.shell_bg);
+                // Translucent frosted tint letting Windows 11 Acrylic desktop blur shine through
+                painter.rect_filled(full_rect, outer_radius, p.shell_bg);
                 painter.rect_stroke(
                     full_rect,
-                    radius,
-                    Stroke::new(1.0_f32, palette.shell_stroke),
+                    outer_radius,
+                    Stroke::new(1.0_f32, p.shell_stroke),
                     egui::StrokeKind::Inside,
                 );
 
-                // Faint single top specular hairline
-                let spec_rect = Rect::from_min_max(
-                    Pos2::new(full_rect.left() + 14.0, full_rect.top() + 1.0),
-                    Pos2::new(full_rect.right() - 14.0, full_rect.top() + 2.0),
+                // Soft frosted top glass sheen
+                let sheen = Rect::from_min_max(
+                    Pos2::new(full_rect.left() + 18.0, full_rect.top() + 1.0),
+                    Pos2::new(full_rect.right() - 18.0, full_rect.top() + 2.2),
                 );
-                painter.rect_filled(spec_rect, CornerRadius::ZERO, palette.top_specular);
+                painter.rect_filled(sheen, CornerRadius::same(1), p.top_sheen);
 
-                // Search row (56px tall, 18px horizontal padding)
-                let bar_rect = Rect::from_min_size(
-                    full_rect.min,
-                    Vec2::new(full_rect.width(), SEARCH_ROW_HEIGHT),
+                // Full rounded frosted search pill (matching reference screenshot)
+                let pill_rect = Rect::from_min_size(
+                    Pos2::new(full_rect.left() + 16.0, full_rect.top() + HEADER_PAD_TOP),
+                    Vec2::new(full_rect.width() - 32.0, SEARCH_PILL_HEIGHT),
+                );
+                let pill_radius = CornerRadius::same(21);
+                painter.rect_filled(pill_rect, pill_radius, p.pill_bg);
+                painter.rect_stroke(
+                    pill_rect,
+                    pill_radius,
+                    Stroke::new(1.0_f32, p.pill_stroke),
+                    egui::StrokeKind::Inside,
                 );
 
                 draw_magnifying_glass(
                     &painter,
-                    Pos2::new(bar_rect.left() + 26.0, bar_rect.center().y),
-                    16.0,
-                    TEXT_PLACEHOLDER,
+                    Pos2::new(pill_rect.left() + 21.0, pill_rect.center().y),
+                    15.5,
+                    TEXT_SECONDARY,
                 );
 
                 let input_rect = Rect::from_min_max(
-                    Pos2::new(bar_rect.left() + 48.0, bar_rect.top() + 14.0),
-                    Pos2::new(bar_rect.right() - 18.0, bar_rect.bottom() - 14.0),
+                    Pos2::new(pill_rect.left() + 40.0, pill_rect.top() + 9.0),
+                    Pos2::new(pill_rect.right() - 62.0, pill_rect.bottom() - 9.0),
                 );
                 let input_id = Id::new("cenrust-search-input");
                 let mut query_changed = false;
@@ -963,10 +1004,10 @@ impl eframe::App for CenrustApp {
                     let edit = egui::TextEdit::singleline(&mut self.query)
                         .id(input_id)
                         .frame(false)
-                        .font(FontId::proportional(16.5))
-                        .text_color(TEXT_SEARCH)
+                        .font(FontId::proportional(15.0))
+                        .text_color(TEXT_PRIMARY)
                         .hint_text(
-                            RichText::new("Search apps, files, or commands")
+                            RichText::new("Search apps, files, commands, or math")
                                 .color(TEXT_PLACEHOLDER),
                         )
                         .desired_width(input_rect.width());
@@ -991,31 +1032,86 @@ impl eframe::App for CenrustApp {
                     }
                 });
 
+                // Subtle Esc label inside pill right edge
+                painter.text(
+                    Pos2::new(pill_rect.right() - 18.0, pill_rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    if self.query.is_empty() { "Alt+Space" } else { "Esc" },
+                    FontId::proportional(10.5),
+                    TEXT_MUTED,
+                );
+
+                // Clickable frosted mode chips row (matching reference screenshot pills)
+                let chips_top = pill_rect.bottom() + 10.0;
+                let chips_rect = Rect::from_min_size(
+                    Pos2::new(full_rect.left() + 16.0, chips_top),
+                    Vec2::new(full_rect.width() - 32.0, CHIPS_ROW_HEIGHT),
+                );
+                let mut chip_clicked: Option<&str> = None;
+                ui.scope_builder(egui::UiBuilder::new().max_rect(chips_rect), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 7.0;
+                        let q_lower = self.query.to_lowercase();
+                        for (label, prefix) in MODE_CHIPS {
+                            let is_active = if prefix.is_empty() {
+                                !MODE_CHIPS
+                                    .iter()
+                                    .skip(1)
+                                    .any(|(_, p)| !p.is_empty() && q_lower.starts_with(p))
+                            } else {
+                                q_lower.starts_with(prefix)
+                            };
+                            let fill = if is_active {
+                                p.pill_active_bg
+                            } else {
+                                p.pill_bg
+                            };
+                            let btn = egui::Button::new(
+                                RichText::new(*label)
+                                    .color(if is_active { TEXT_PRIMARY } else { TEXT_SECONDARY })
+                                    .size(11.5),
+                            )
+                            .fill(fill)
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                if is_active {
+                                    p.row_selected_stroke
+                                } else {
+                                    p.pill_stroke
+                                },
+                            ))
+                            .corner_radius(CornerRadius::same(10))
+                            .min_size(Vec2::new(0.0, 24.0));
+
+                            if ui.add(btn).clicked() {
+                                chip_clicked = Some(prefix);
+                            }
+                        }
+                    });
+                });
+
+                if let Some(prefix) = chip_clicked {
+                    if prefix == "cenrust settings" {
+                        self.open_settings(ctx);
+                    } else {
+                        self.query = prefix.to_string();
+                        self.need_focus_input = true;
+                        self.select_all_on_focus = false;
+                        query_changed = true;
+                    }
+                }
+
                 if query_changed {
                     self.refresh_search(false);
                 }
 
-                // Divider below search row
-                let mut cursor_y = bar_rect.bottom();
-                if !self.results.is_empty() || self.toast.is_some() {
-                    painter.line_segment(
-                        [
-                            Pos2::new(full_rect.left(), cursor_y),
-                            Pos2::new(full_rect.right(), cursor_y),
-                        ],
-                        Stroke::new(1.0_f32, palette.divider),
-                    );
-                }
+                let mut cursor_y = chips_rect.bottom();
 
-                // Subtle inline toast if present
+                // Inline toast if present
                 if let Some((is_err, ref msg, _)) = self.toast {
-                    let toast_rect = Rect::from_min_size(
-                        Pos2::new(full_rect.left() + 18.0, cursor_y),
-                        Vec2::new(full_rect.width() - 36.0, TOAST_HEIGHT),
-                    );
-                    let color = if is_err { DANGER } else { palette.accent };
+                    let color = if is_err { DANGER } else { TEXT_PRIMARY };
                     painter.text(
-                        Pos2::new(toast_rect.left(), toast_rect.center().y),
+                        Pos2::new(full_rect.left() + 20.0, cursor_y + TOAST_HEIGHT * 0.5),
                         Align2::LEFT_CENTER,
                         msg,
                         FontId::proportional(11.5),
@@ -1024,57 +1120,17 @@ impl eframe::App for CenrustApp {
                     cursor_y += TOAST_HEIGHT;
                 }
 
-                // Minimal 30px bottom footer bar
-                let footer_rect = Rect::from_min_max(
-                    Pos2::new(full_rect.left(), full_rect.bottom() - FOOTER_HEIGHT),
-                    full_rect.max,
-                );
-                painter.line_segment(
-                    [
-                        Pos2::new(full_rect.left(), footer_rect.top()),
-                        Pos2::new(full_rect.right(), footer_rect.top()),
-                    ],
-                    Stroke::new(1.0_f32, palette.footer_divider),
-                );
-
-                let hints = [
-                    ("↑↓", "Move"),
-                    ("↵", "Open"),
-                    ("Ctrl+↵", "Reveal"),
-                    ("Esc", "Close"),
-                ];
-                let mut hx = footer_rect.left() + 18.0;
-                let hy = footer_rect.center().y;
-                for (key, label) in hints {
-                    let kg = painter.text(
-                        Pos2::new(hx, hy),
-                        Align2::LEFT_CENTER,
-                        key,
-                        FontId::proportional(11.0),
-                        TEXT_FOOTER_KEY,
-                    );
-                    hx = kg.right() + 5.0;
-                    let lg = painter.text(
-                        Pos2::new(hx, hy),
-                        Align2::LEFT_CENTER,
-                        label,
-                        FontId::proportional(11.0),
-                        TEXT_FOOTER_LABEL,
-                    );
-                    hx = lg.right() + 16.0;
-                }
-
-                // Quiet scannable result rows (44px tall, 8px inset, 8px radius)
+                // Airy translucent result rows
                 if !self.results.is_empty() {
                     let list_rect = Rect::from_min_max(
-                        Pos2::new(full_rect.left() + 8.0, cursor_y + LIST_PAD_Y),
-                        Pos2::new(full_rect.right() - 8.0, footer_rect.top() - LIST_PAD_Y),
+                        Pos2::new(full_rect.left() + 12.0, cursor_y + 2.0),
+                        Pos2::new(full_rect.right() - 12.0, full_rect.bottom() - LIST_PAD_BOTTOM),
                     );
 
                     let mut clicked_index: Option<usize> = None;
 
                     ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
-                        ui.spacing_mut().item_spacing = Vec2::ZERO;
+                        ui.spacing_mut().item_spacing.y = ROW_GAP;
                         egui::ScrollArea::vertical()
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
@@ -1098,32 +1154,41 @@ impl eframe::App for CenrustApp {
                                     }
 
                                     let rp = ui.painter();
-                                    if is_selected {
-                                        let lift = if is_confirming {
-                                            Color32::from_rgba_unmultiplied(248, 113, 113, 28)
-                                        } else {
-                                            palette.row_selected_bg
-                                        };
-                                        rp.rect_filled(row_rect, CornerRadius::same(8), lift);
-
-                                        // Crisp 2px wide × 18px tall vertical left indicator pill
-                                        let pill_rect = Rect::from_center_size(
-                                            Pos2::new(row_rect.left() + 3.0, row_rect.center().y),
-                                            Vec2::new(2.0, 18.0),
-                                        );
+                                    if is_confirming {
                                         rp.rect_filled(
-                                            pill_rect,
-                                            CornerRadius::same(1),
-                                            if is_confirming { DANGER } else { palette.accent },
+                                            row_rect,
+                                            CornerRadius::same(12),
+                                            Color32::from_rgba_unmultiplied(239, 68, 68, 56),
+                                        );
+                                        rp.rect_stroke(
+                                            row_rect,
+                                            CornerRadius::same(12),
+                                            Stroke::new(
+                                                1.0_f32,
+                                                Color32::from_rgba_unmultiplied(255, 130, 130, 96),
+                                            ),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                    } else if is_selected {
+                                        rp.rect_filled(
+                                            row_rect,
+                                            CornerRadius::same(12),
+                                            p.row_selected_bg,
+                                        );
+                                        rp.rect_stroke(
+                                            row_rect,
+                                            CornerRadius::same(12),
+                                            Stroke::new(1.0_f32, p.row_selected_stroke),
+                                            egui::StrokeKind::Inside,
                                         );
                                     }
 
-                                    // 22×22 native app icon OR bare 17px single-weight stroke glyph
-                                    let icon_center =
-                                        Pos2::new(row_rect.left() + 24.0, row_rect.center().y);
+                                    // 30×30 rounded icon tile (native PNG or frosted glass glyph)
+                                    let icon_rect = Rect::from_center_size(
+                                        Pos2::new(row_rect.left() + 24.0, row_rect.center().y),
+                                        Vec2::splat(30.0),
+                                    );
                                     if let Some(tex) = self.get_or_upload_texture(ctx, entry) {
-                                        let icon_rect =
-                                            Rect::from_center_size(icon_center, Vec2::splat(22.0));
                                         rp.image(
                                             tex.id(),
                                             icon_rect,
@@ -1131,54 +1196,72 @@ impl eframe::App for CenrustApp {
                                             Color32::WHITE,
                                         );
                                     } else {
-                                        draw_action_icon(rp, icon_center, entry, is_selected);
+                                        draw_action_icon(rp, icon_rect, entry, is_selected);
                                     }
 
-                                    // Quiet right-aligned single-word category / shortcut hint
-                                    let right_label = row_category_label(entry, is_confirming);
-                                    let right_galley = rp.text(
-                                        Pos2::new(row_rect.right() - 12.0, row_rect.center().y),
-                                        Align2::RIGHT_CENTER,
-                                        right_label,
-                                        FontId::proportional(11.5),
-                                        if is_confirming { DANGER } else { TEXT_META },
-                                    );
+                                    let right_hint = if is_selected || is_confirming {
+                                        row_right_hint(entry, is_confirming)
+                                    } else {
+                                        ""
+                                    };
+                                    let right_left = if !right_hint.is_empty() {
+                                        rp.text(
+                                            Pos2::new(row_rect.right() - 14.0, row_rect.center().y),
+                                            Align2::RIGHT_CENTER,
+                                            right_hint,
+                                            FontId::proportional(11.0),
+                                            if is_confirming { DANGER } else { TEXT_MUTED },
+                                        )
+                                        .left()
+                                    } else {
+                                        row_rect.right() - 14.0
+                                    };
 
-                                    // Single-line truncated title (14px)
                                     let title = if is_confirming {
                                         if entry.entry_type == "port_kill" {
-                                            format!("Kill {}?", entry.name)
+                                            format!("Confirm Kill {}?", entry.name)
                                         } else {
                                             format!("Confirm {}?", entry.name)
                                         }
                                     } else {
                                         entry.name.clone()
                                     };
-                                    let title_color = if is_confirming {
-                                        DANGER
-                                    } else if is_selected {
-                                        TEXT_ROW_ACTIVE
+                                    let subtitle = if is_confirming {
+                                        "Press Enter again to execute · Esc to cancel".to_string()
                                     } else {
-                                        TEXT_ROW_INACTIVE
+                                        entry.subtitle.clone()
                                     };
+
+                                    let max_w = (right_left - (row_rect.left() + 48.0) - 10.0)
+                                        .max(60.0);
                                     let title_font = if entry.entry_type == "calculator"
                                         || entry.entry_type == "dev_copy"
                                     {
                                         FontId::monospace(13.5)
                                     } else {
-                                        FontId::proportional(14.0)
+                                        FontId::proportional(13.5)
                                     };
-                                    let max_title_w =
-                                        (right_galley.left() - (row_rect.left() + 46.0) - 12.0)
-                                            .max(40.0);
-                                    let truncated =
-                                        truncate_text(rp, &title, title_font.clone(), max_title_w);
+                                    let title_tr = truncate_text(rp, &title, title_font.clone(), max_w);
+                                    let sub_tr =
+                                        truncate_text(rp, &subtitle, FontId::proportional(11.0), max_w);
+
                                     rp.text(
-                                        Pos2::new(row_rect.left() + 46.0, row_rect.center().y),
+                                        Pos2::new(row_rect.left() + 48.0, row_rect.center().y - 8.0),
                                         Align2::LEFT_CENTER,
-                                        truncated,
+                                        title_tr,
                                         title_font,
-                                        title_color,
+                                        if is_confirming {
+                                            DANGER
+                                        } else {
+                                            TEXT_PRIMARY
+                                        },
+                                    );
+                                    rp.text(
+                                        Pos2::new(row_rect.left() + 48.0, row_rect.center().y + 8.5),
+                                        Align2::LEFT_CENTER,
+                                        sub_tr,
+                                        FontId::proportional(11.0),
+                                        if is_confirming { DANGER } else { TEXT_SECONDARY },
                                     );
                                 }
                             });
@@ -1194,12 +1277,7 @@ impl eframe::App for CenrustApp {
     }
 }
 
-fn truncate_text(
-    painter: &egui::Painter,
-    text: &str,
-    font: FontId,
-    max_width: f32,
-) -> String {
+fn truncate_text(painter: &egui::Painter, text: &str, font: FontId, max_width: f32) -> String {
     let galley = painter.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE);
     if galley.rect.width() <= max_width {
         return text.to_string();
@@ -1438,7 +1516,7 @@ fn main() -> eframe::Result<()> {
 
     let mut viewport = ViewportBuilder::default()
         .with_title("Cenrust")
-        .with_inner_size([WINDOW_WIDTH, SEARCH_ROW_HEIGHT + FOOTER_HEIGHT])
+        .with_inner_size([WINDOW_WIDTH, HEADER_PAD_TOP + SEARCH_PILL_HEIGHT + 10.0 + CHIPS_ROW_HEIGHT + LIST_PAD_BOTTOM])
         .with_transparent(true)
         .with_decorations(false)
         .with_always_on_top()

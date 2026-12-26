@@ -1,8 +1,8 @@
 use crate::icons::count_cached_icons;
 use crate::settings::{config_dir, local_cache_dir, CenrustSettings};
 use crate::theme::{
-    apply_clean_visuals, install_windows_fonts, palette_for, DANGER, TEXT_FOOTER_LABEL,
-    TEXT_META, TEXT_ROW_ACTIVE, TEXT_ROW_INACTIVE,
+    apply_clean_visuals, install_windows_fonts, palette_for, DANGER, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY,
 };
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
 
@@ -65,8 +65,8 @@ fn setting_row(
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.set_max_width(255.0);
-            ui.label(RichText::new(label).color(TEXT_ROW_ACTIVE).size(13.0));
-            ui.label(RichText::new(description).color(TEXT_META).size(11.5));
+            ui.label(RichText::new(label).color(TEXT_PRIMARY).size(13.0));
+            ui.label(RichText::new(description).color(TEXT_SECONDARY).size(11.5));
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add_control);
     });
@@ -85,15 +85,15 @@ pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) ->
     }
 
     let p = palette_for(&state.draft.theme);
-    apply_clean_visuals(ctx, p.settings_bg, p.accent);
+    apply_clean_visuals(ctx, p.settings_bg, p.caret);
 
-    // Flat bottom save bar
+    // Bottom frosted save bar
     egui::TopBottomPanel::bottom("settings_footer")
         .frame(
             egui::Frame::new()
-                .fill(p.settings_bg)
+                .fill(Color32::from_rgba_unmultiplied(0, 0, 0, 50))
                 .inner_margin(Margin::symmetric(18, 10))
-                .stroke(Stroke::new(1.0_f32, p.footer_divider)),
+                .stroke(Stroke::new(1.0_f32, p.divider)),
         )
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -101,25 +101,25 @@ pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) ->
                     let color = if is_err {
                         DANGER
                     } else {
-                        Color32::from_rgb(134, 210, 155)
+                        Color32::from_rgb(165, 240, 195)
                     };
                     ui.label(RichText::new(text).color(color).size(11.5));
                 } else {
                     ui.label(
                         RichText::new("Changes apply live when saved")
-                            .color(TEXT_FOOTER_LABEL)
+                            .color(TEXT_MUTED)
                             .size(11.5),
                     );
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let save_btn = egui::Button::new(
-                        RichText::new("Save").color(Color32::WHITE).size(12.5),
+                        RichText::new("Save").color(TEXT_PRIMARY).size(12.5),
                     )
-                    .fill(p.accent)
-                    .stroke(Stroke::NONE)
-                    .corner_radius(CornerRadius::same(6))
-                    .min_size(Vec2::new(76.0, 28.0));
+                    .fill(p.pill_active_bg)
+                    .stroke(Stroke::new(1.0_f32, p.row_selected_stroke))
+                    .corner_radius(CornerRadius::same(14))
+                    .min_size(Vec2::new(78.0, 28.0));
 
                     if ui.add(save_btn).clicked() {
                         actions.push(SettingsAction::Save(state.draft.clone()));
@@ -128,20 +128,20 @@ pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) ->
             });
         });
 
-    // Minimal sidebar
+    // Translucent sidebar
     egui::SidePanel::left("settings_sidebar")
         .exact_width(148.0)
         .resizable(false)
         .frame(
             egui::Frame::new()
-                .fill(Color32::from_rgba_unmultiplied(0, 0, 0, 42))
+                .fill(Color32::from_rgba_unmultiplied(0, 0, 0, 52))
                 .inner_margin(Margin::same(12))
-                .stroke(Stroke::new(1.0_f32, p.footer_divider)),
+                .stroke(Stroke::new(1.0_f32, p.divider)),
         )
         .show(ctx, |ui| {
             ui.add_space(4.0);
-            ui.label(RichText::new("Cenrust").color(TEXT_ROW_ACTIVE).size(14.5).strong());
-            ui.label(RichText::new("Settings").color(TEXT_META).size(11.0));
+            ui.label(RichText::new("Cenrust").color(TEXT_PRIMARY).size(14.5).strong());
+            ui.label(RichText::new("Settings").color(TEXT_MUTED).size(11.0));
             ui.add_space(16.0);
 
             for (tab, label) in [
@@ -152,38 +152,31 @@ pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) ->
             ] {
                 let selected = state.tab == tab;
                 let (rect, resp) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width(), 30.0),
+                    Vec2::new(ui.available_width(), 32.0),
                     egui::Sense::click(),
                 );
                 if selected {
-                    ui.painter().rect_filled(
+                    ui.painter().rect_filled(rect, CornerRadius::same(10), p.row_selected_bg);
+                    ui.painter().rect_stroke(
                         rect,
-                        CornerRadius::same(6),
-                        Color32::from_rgba_unmultiplied(255, 255, 255, 16),
+                        CornerRadius::same(10),
+                        Stroke::new(1.0_f32, p.row_selected_stroke),
+                        egui::StrokeKind::Inside,
                     );
-                    let pill = egui::Rect::from_center_size(
-                        egui::Pos2::new(rect.left() + 2.0, rect.center().y),
-                        Vec2::new(2.0, 14.0),
-                    );
-                    ui.painter().rect_filled(pill, CornerRadius::same(1), p.accent);
                 } else if resp.hovered() {
-                    ui.painter().rect_filled(
-                        rect,
-                        CornerRadius::same(6),
-                        Color32::from_rgba_unmultiplied(255, 255, 255, 8),
-                    );
+                    ui.painter().rect_filled(rect, CornerRadius::same(10), p.pill_bg);
                 }
                 ui.painter().text(
                     egui::Pos2::new(rect.left() + 12.0, rect.center().y),
                     egui::Align2::LEFT_CENTER,
                     label,
                     egui::FontId::proportional(12.5),
-                    if selected { TEXT_ROW_ACTIVE } else { TEXT_META },
+                    if selected { TEXT_PRIMARY } else { TEXT_SECONDARY },
                 );
                 if resp.clicked() {
                     state.tab = tab;
                 }
-                ui.add_space(2.0);
+                ui.add_space(4.0);
             }
         });
 
@@ -193,10 +186,10 @@ pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) ->
         .show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| match state.tab {
                 SettingsTab::General => {
-                    ui.label(RichText::new("General").color(TEXT_ROW_ACTIVE).size(16.0).strong());
+                    ui.label(RichText::new("General").color(TEXT_PRIMARY).size(16.0).strong());
                     ui.add_space(16.0);
 
-                    setting_row(ui, p.divider, "Theme", "Surface tone for launcher & settings", |ui| {
+                    setting_row(ui, p.divider, "Theme", "Frosted blur tint for launcher & settings", |ui| {
                         for (id, label) in [
                             ("rust", "Rust"),
                             ("obsidian", "Obsidian"),
@@ -205,20 +198,15 @@ pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) ->
                             let selected = state.draft.theme == id;
                             let btn = egui::Button::new(
                                 RichText::new(label)
-                                    .color(if selected { TEXT_ROW_ACTIVE } else { TEXT_META })
+                                    .color(if selected { TEXT_PRIMARY } else { TEXT_SECONDARY })
                                     .size(12.0),
                             )
-                            .fill(if selected {
-                                Color32::from_rgba_unmultiplied(255, 255, 255, 20)
-                            } else {
-                                Color32::TRANSPARENT
-                            })
-                            .stroke(if selected {
-                                Stroke::new(1.0_f32, p.accent)
-                            } else {
-                                Stroke::new(1.0_f32, Color32::from_white_alpha(18))
-                            })
-                            .corner_radius(CornerRadius::same(6));
+                            .fill(if selected { p.pill_active_bg } else { p.pill_bg })
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                if selected { p.row_selected_stroke } else { p.pill_stroke },
+                            ))
+                            .corner_radius(CornerRadius::same(12));
                             if ui.add(btn).clicked() {
                                 state.draft.theme = id.to_string();
                             }
@@ -253,7 +241,7 @@ pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) ->
                         |ui| {
                             ui.label(
                                 RichText::new(state.draft.max_results.to_string())
-                                    .color(TEXT_ROW_ACTIVE)
+                                    .color(TEXT_PRIMARY)
                                     .monospace()
                                     .size(12.0),
                             );
@@ -266,7 +254,7 @@ pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) ->
                 }
 
                 SettingsTab::Shortcuts => {
-                    ui.label(RichText::new("Shortcuts").color(TEXT_ROW_ACTIVE).size(16.0).strong());
+                    ui.label(RichText::new("Shortcuts").color(TEXT_PRIMARY).size(16.0).strong());
                     ui.add_space(16.0);
 
                     setting_row(
@@ -307,7 +295,7 @@ pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) ->
                         RichText::new(
                             "If a shortcut is already in use by another app, Cenrust keeps your previous hotkey active and shows an error below.",
                         )
-                        .color(TEXT_META)
+                        .color(TEXT_SECONDARY)
                         .size(11.5),
                     );
                 }
@@ -315,16 +303,16 @@ pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) ->
                 SettingsTab::Search => {
                     ui.label(
                         RichText::new("Search & Index")
-                            .color(TEXT_ROW_ACTIVE)
+                            .color(TEXT_PRIMARY)
                             .size(16.0)
                             .strong(),
                     );
                     ui.add_space(16.0);
 
-                    ui.label(RichText::new("Extra file search folders").color(TEXT_ROW_ACTIVE).size(13.0));
+                    ui.label(RichText::new("Extra file search folders").color(TEXT_PRIMARY).size(13.0));
                     ui.label(
                         RichText::new("Searched alongside Desktop, Documents, and Downloads")
-                            .color(TEXT_META)
+                            .color(TEXT_SECONDARY)
                             .size(11.5),
                     );
                     ui.add_space(6.0);
@@ -347,7 +335,7 @@ pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) ->
                     let mut rm_extra = None;
                     for (i, dir) in state.draft.extra_search_dirs.iter().enumerate() {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(dir).color(TEXT_ROW_INACTIVE).monospace().size(11.5));
+                            ui.label(RichText::new(dir).color(TEXT_SECONDARY).monospace().size(11.5));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.small_button("×").clicked() {
                                     rm_extra = Some(i);
@@ -360,7 +348,7 @@ pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) ->
                     }
 
                     ui.add_space(14.0);
-                    ui.label(RichText::new("Excluded folder names").color(TEXT_ROW_ACTIVE).size(13.0));
+                    ui.label(RichText::new("Excluded folder names").color(TEXT_PRIMARY).size(13.0));
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.add(
@@ -391,7 +379,7 @@ pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) ->
                     }
 
                     ui.add_space(18.0);
-                    ui.label(RichText::new("Maintenance").color(TEXT_ROW_ACTIVE).size(13.0));
+                    ui.label(RichText::new("Maintenance").color(TEXT_PRIMARY).size(13.0));
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("Rebuild Index").clicked() {
@@ -415,7 +403,7 @@ pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) ->
                 }
 
                 SettingsTab::About => {
-                    ui.label(RichText::new("About").color(TEXT_ROW_ACTIVE).size(16.0).strong());
+                    ui.label(RichText::new("About").color(TEXT_PRIMARY).size(16.0).strong());
                     ui.add_space(16.0);
 
                     setting_row(
@@ -426,7 +414,7 @@ pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) ->
                         |ui| {
                             ui.label(
                                 RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                                    .color(TEXT_META)
+                                    .color(TEXT_MUTED)
                                     .monospace()
                                     .size(12.0),
                             );
@@ -435,7 +423,7 @@ pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) ->
                     setting_row(ui, p.divider, "Indexed applications", "Start Menu, App Paths & UWP", |ui| {
                         ui.label(
                             RichText::new(state.app_count.to_string())
-                                .color(TEXT_ROW_ACTIVE)
+                                .color(TEXT_PRIMARY)
                                 .monospace()
                                 .size(12.5),
                         );
@@ -443,7 +431,7 @@ pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) ->
                     setting_row(ui, p.divider, "Cached icons", "Arrow-free 48×48 PNGs on disk", |ui| {
                         ui.label(
                             RichText::new(state.icon_count.to_string())
-                                .color(TEXT_ROW_ACTIVE)
+                                .color(TEXT_PRIMARY)
                                 .monospace()
                                 .size(12.5),
                         );

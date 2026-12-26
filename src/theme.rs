@@ -2,67 +2,79 @@ use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontF
 use std::fs;
 use std::sync::Arc;
 
-pub const ACCENT: Color32 = Color32::from_rgb(0xFF, 0x7A, 0x18); // #FF7A18
-pub const ACCENT_ICON_ACTIVE: Color32 = Color32::from_rgb(0xFF, 0x8C, 0x38); // #FF8C38
-pub const ICON_INACTIVE: Color32 = Color32::from_rgb(0x9A, 0x9A, 0xA2); // #9A9AA2
-
-pub const TEXT_SEARCH: Color32 = Color32::from_rgb(0xF5, 0xF5, 0xF7); // #F5F5F7
-pub const TEXT_PLACEHOLDER: Color32 = Color32::from_rgb(0x78, 0x78, 0x80); // #787880
-pub const TEXT_ROW_ACTIVE: Color32 = Color32::from_rgb(0xF2, 0xF2, 0xF5); // #F2F2F5
-pub const TEXT_ROW_INACTIVE: Color32 = Color32::from_rgb(0xD8, 0xD8, 0xDE); // #D8D8DE
-pub const TEXT_META: Color32 = Color32::from_rgb(0x7A, 0x7A, 0x84); // #7A7A84
-pub const TEXT_FOOTER_LABEL: Color32 = Color32::from_rgb(0x6E, 0x6E, 0x77); // #6E6E77
-pub const TEXT_FOOTER_KEY: Color32 = Color32::from_rgb(0xA6, 0xA6, 0xB0); // #A6A6B0
-pub const DANGER: Color32 = Color32::from_rgb(0xF8, 0x71, 0x71);
+pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(245, 248, 250);
+pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(176, 186, 192);
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(138, 150, 156);
+pub const TEXT_PLACEHOLDER: Color32 = Color32::from_rgb(154, 166, 172);
+pub const DANGER: Color32 = Color32::from_rgb(0xFF, 0x7A, 0x7A);
 
 pub struct ShellPalette {
+    pub acrylic_tint: (u8, u8, u8, u8),
     pub shell_bg: Color32,
     pub shell_stroke: Color32,
-    pub top_specular: Color32,
-    pub divider: Color32,
-    pub footer_divider: Color32,
+    pub top_sheen: Color32,
+    pub pill_bg: Color32,
+    pub pill_hover_bg: Color32,
+    pub pill_active_bg: Color32,
+    pub pill_stroke: Color32,
     pub row_selected_bg: Color32,
-    pub accent: Color32,
+    pub row_selected_stroke: Color32,
+    pub divider: Color32,
     pub settings_bg: Color32,
+    pub caret: Color32,
 }
 
 pub fn palette_for(theme: &str) -> ShellPalette {
     match theme {
         "obsidian" => ShellPalette {
-            shell_bg: Color32::from_rgba_unmultiplied(15, 15, 17, 240),
-            shell_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 20),
-            top_specular: Color32::from_rgba_unmultiplied(255, 255, 255, 16),
-            divider: Color32::from_rgba_unmultiplied(255, 255, 255, 14),
-            footer_divider: Color32::from_rgba_unmultiplied(255, 255, 255, 12),
-            row_selected_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 16),
-            accent: ACCENT,
-            settings_bg: Color32::from_rgb(16, 16, 18),
+            acrylic_tint: (16, 16, 20, 95),
+            shell_bg: Color32::from_rgba_unmultiplied(16, 16, 22, 88),
+            shell_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 34),
+            top_sheen: Color32::from_rgba_unmultiplied(255, 255, 255, 28),
+            pill_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 18),
+            pill_hover_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 30),
+            pill_active_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 48),
+            pill_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 32),
+            row_selected_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 26),
+            row_selected_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 38),
+            divider: Color32::from_rgba_unmultiplied(255, 255, 255, 20),
+            settings_bg: Color32::from_rgba_unmultiplied(18, 19, 24, 150),
+            caret: Color32::WHITE,
         },
         "rust" => ShellPalette {
-            shell_bg: Color32::from_rgba_unmultiplied(22, 18, 17, 232),
-            shell_stroke: Color32::from_rgba_unmultiplied(255, 190, 145, 26),
-            top_specular: Color32::from_rgba_unmultiplied(255, 196, 150, 28),
-            divider: Color32::from_rgba_unmultiplied(255, 210, 175, 16),
-            footer_divider: Color32::from_rgba_unmultiplied(255, 210, 175, 14),
-            row_selected_bg: Color32::from_rgba_unmultiplied(255, 140, 56, 22),
-            accent: ACCENT,
-            settings_bg: Color32::from_rgb(20, 17, 16),
+            acrylic_tint: (30, 18, 14, 82),
+            shell_bg: Color32::from_rgba_unmultiplied(26, 16, 14, 78),
+            shell_stroke: Color32::from_rgba_unmultiplied(255, 206, 174, 42),
+            top_sheen: Color32::from_rgba_unmultiplied(255, 220, 190, 36),
+            pill_bg: Color32::from_rgba_unmultiplied(255, 232, 214, 20),
+            pill_hover_bg: Color32::from_rgba_unmultiplied(255, 224, 198, 34),
+            pill_active_bg: Color32::from_rgba_unmultiplied(255, 156, 78, 72),
+            pill_stroke: Color32::from_rgba_unmultiplied(255, 212, 180, 42),
+            row_selected_bg: Color32::from_rgba_unmultiplied(255, 218, 186, 28),
+            row_selected_stroke: Color32::from_rgba_unmultiplied(255, 214, 182, 46),
+            divider: Color32::from_rgba_unmultiplied(255, 220, 195, 22),
+            settings_bg: Color32::from_rgba_unmultiplied(26, 18, 16, 150),
+            caret: Color32::from_rgb(0xFF, 0xA9, 0x62),
         },
-        // Default "glass" — restrained Windows 11 charcoal glass
+        // Default "glass" — airy frosted desktop blur with soft white pill surfaces
         _ => ShellPalette {
-            shell_bg: Color32::from_rgba_unmultiplied(18, 18, 21, 218),
-            shell_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 22),
-            top_specular: Color32::from_rgba_unmultiplied(255, 210, 175, 24),
-            divider: Color32::from_rgba_unmultiplied(255, 255, 255, 16),
-            footer_divider: Color32::from_rgba_unmultiplied(255, 255, 255, 14),
-            row_selected_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 16),
-            accent: ACCENT,
-            settings_bg: Color32::from_rgb(18, 18, 21),
+            acrylic_tint: (14, 26, 30, 62),
+            shell_bg: Color32::from_rgba_unmultiplied(12, 22, 26, 56),
+            shell_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 42),
+            top_sheen: Color32::from_rgba_unmultiplied(255, 255, 255, 38),
+            pill_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 24),
+            pill_hover_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 38),
+            pill_active_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 58),
+            pill_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 40),
+            row_selected_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 32),
+            row_selected_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 48),
+            divider: Color32::from_rgba_unmultiplied(255, 255, 255, 24),
+            settings_bg: Color32::from_rgba_unmultiplied(16, 28, 32, 140),
+            caret: Color32::WHITE,
         },
     }
 }
 
-/// Loads native Windows 11 fonts (`SegUIVar.ttf` / `segoeui.ttf` and `CascadiaMono.ttf` / `consola.ttf`).
 pub fn install_windows_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
 
@@ -97,41 +109,38 @@ pub fn install_windows_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-/// Strips stock `egui::Visuals` borders, hover outlines, and noisy chrome so both
-/// launcher and Settings windows feel crisp and native.
-pub fn apply_clean_visuals(ctx: &egui::Context, bg_fill: Color32, accent: Color32) {
+pub fn apply_clean_visuals(ctx: &egui::Context, bg_fill: Color32, caret: Color32) {
     let mut v = egui::Visuals::dark();
     v.panel_fill = bg_fill;
     v.window_fill = bg_fill;
-    v.extreme_bg_color = Color32::from_rgba_unmultiplied(255, 255, 255, 10);
+    v.extreme_bg_color = Color32::from_rgba_unmultiplied(255, 255, 255, 16);
     v.window_stroke = Stroke::NONE;
     v.window_shadow = egui::Shadow::NONE;
     v.popup_shadow = egui::Shadow::NONE;
 
-    v.text_cursor.stroke = Stroke::new(1.5_f32, accent);
-    v.selection.bg_fill = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 64);
+    v.text_cursor.stroke = Stroke::new(1.6_f32, caret);
+    v.selection.bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 58);
     v.selection.stroke = Stroke::NONE;
 
-    // Zero out stock widget borders and heavy hover outlines.
     v.widgets.noninteractive.bg_fill = Color32::TRANSPARENT;
     v.widgets.noninteractive.weak_bg_fill = Color32::TRANSPARENT;
     v.widgets.noninteractive.bg_stroke = Stroke::NONE;
-    v.widgets.noninteractive.corner_radius = CornerRadius::same(6);
+    v.widgets.noninteractive.corner_radius = CornerRadius::same(10);
 
-    v.widgets.inactive.bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 12);
-    v.widgets.inactive.weak_bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 10);
-    v.widgets.inactive.bg_stroke = Stroke::NONE;
-    v.widgets.inactive.corner_radius = CornerRadius::same(6);
+    v.widgets.inactive.bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 22);
+    v.widgets.inactive.weak_bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 20);
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 28));
+    v.widgets.inactive.corner_radius = CornerRadius::same(10);
 
-    v.widgets.hovered.bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 20);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 18);
-    v.widgets.hovered.bg_stroke = Stroke::NONE;
-    v.widgets.hovered.corner_radius = CornerRadius::same(6);
+    v.widgets.hovered.bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 34);
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 32);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 44));
+    v.widgets.hovered.corner_radius = CornerRadius::same(10);
 
-    v.widgets.active.bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 26);
-    v.widgets.active.weak_bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 24);
-    v.widgets.active.bg_stroke = Stroke::NONE;
-    v.widgets.active.corner_radius = CornerRadius::same(6);
+    v.widgets.active.bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 46);
+    v.widgets.active.weak_bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 44);
+    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 58));
+    v.widgets.active.corner_radius = CornerRadius::same(10);
 
     v.widgets.open.bg_stroke = Stroke::NONE;
 
@@ -148,11 +157,11 @@ pub fn apply_clean_visuals(ctx: &egui::Context, bg_fill: Color32, accent: Color3
         floating_allocated_width: 0.0,
         foreground_color: false,
         dormant_background_opacity: 0.0,
-        dormant_handle_opacity: 0.18,
+        dormant_handle_opacity: 0.22,
         active_background_opacity: 0.0,
-        active_handle_opacity: 0.45,
+        active_handle_opacity: 0.48,
         interact_background_opacity: 0.0,
-        interact_handle_opacity: 0.65,
+        interact_handle_opacity: 0.68,
         ..style.spacing.scroll
     };
     ctx.set_style(style);
