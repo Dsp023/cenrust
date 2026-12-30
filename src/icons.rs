@@ -1,10 +1,13 @@
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Returns `%LocalAppData%\Cenrust\icon-cache\`, creating it if needed.
 pub fn icon_cache_dir() -> Option<PathBuf> {
     let local_app_data = std::env::var_os("LOCALAPPDATA")?;
-    let dir = PathBuf::from(local_app_data).join("Cenrust").join("icon-cache");
+    let dir = PathBuf::from(local_app_data)
+        .join("Cenrust")
+        .join("icon-cache");
     if !dir.exists() {
         fs::create_dir_all(&dir).ok()?;
     }
@@ -32,8 +35,8 @@ pub fn clear_cached_icons() -> Result<usize, String> {
         return Ok(0);
     };
     let mut removed = 0usize;
-    let entries = fs::read_dir(&dir)
-        .map_err(|err| format!("Failed to read icon cache directory: {err}"))?;
+    let entries =
+        fs::read_dir(&dir).map_err(|err| format!("Failed to read icon cache directory: {err}"))?;
     for entry in entries.filter_map(Result::ok) {
         let path = entry.path();
         if path.is_file() && fs::remove_file(&path).is_ok() {
@@ -58,8 +61,8 @@ fn hash_target_key(target: &str) -> String {
 }
 
 /// Loads cached PNG bytes if present, otherwise extracts the native Windows icon,
-/// writes it to `%LocalAppData%\Cenrust\icon-cache\`, and returns raw PNG bytes.
-pub fn get_or_extract_icon_png(launch_target: &str) -> Option<Vec<u8>> {
+/// writes it to `%LocalAppData%\Cenrust\icon-cache\`, and returns shared PNG bytes.
+pub fn get_or_extract_icon_png(launch_target: &str) -> Option<Arc<[u8]>> {
     let trimmed = launch_target.trim();
     if trimmed.is_empty() {
         return None;
@@ -68,14 +71,12 @@ pub fn get_or_extract_icon_png(launch_target: &str) -> Option<Vec<u8>> {
     let cache_path =
         icon_cache_dir().map(|dir| dir.join(format!("{}.png", hash_target_key(trimmed))));
 
-    if let Some(ref path) = cache_path {
-        if path.exists() {
-            if let Ok(bytes) = fs::read(path) {
-                if !bytes.is_empty() {
-                    return Some(bytes);
-                }
-            }
-        }
+    if let Some(ref path) = cache_path
+        && path.exists()
+        && let Ok(bytes) = fs::read(path)
+        && !bytes.is_empty()
+    {
+        return Some(Arc::from(bytes));
     }
 
     let png_bytes = extract_icon_png(trimmed)?;
@@ -84,7 +85,7 @@ pub fn get_or_extract_icon_png(launch_target: &str) -> Option<Vec<u8>> {
         let _ = fs::write(path, &png_bytes);
     }
 
-    Some(png_bytes)
+    Some(Arc::from(png_bytes))
 }
 
 /// Decodes raw PNG bytes into `(width, height, rgba_pixels)` for `egui::ColorImage`.
@@ -102,7 +103,7 @@ pub struct ComGuard {
 #[cfg(windows)]
 impl ComGuard {
     pub fn init_sta() -> Self {
-        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         Self {
             should_uninit: hr.is_ok(),
@@ -153,42 +154,31 @@ fn extract_icon_png(_target: &str) -> Option<Vec<u8>> {
 
 #[cfg(windows)]
 mod win_gdi {
+    use crate::win_util::{ScreenDcGuard, wide_null};
     use image::{ImageBuffer, ImageFormat, Rgba};
-    use std::ffi::OsStr;
     use std::io::Cursor;
     use std::mem::size_of;
-    use std::os::windows::ffi::OsStrExt;
-    use windows::core::PCWSTR;
     use windows::Win32::Foundation::SIZE;
     use windows::Win32::Graphics::Gdi::{
-        DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO,
-        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+        BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC,
+        GetDIBits, GetObjectW, HBITMAP, HDC, HGDIOBJ,
     };
     use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
     use windows::Win32::UI::Shell::{
-        IShellItemImageFactory, SHCreateItemFromParsingName, SHGetFileInfoW, SHFILEINFOW,
-        SHGFI_ICON, SHGFI_LARGEICON, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
+        IShellItemImageFactory, SHCreateItemFromParsingName, SHFILEINFOW, SHGFI_ICON,
+        SHGFI_LARGEICON, SHGetFileInfoW, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
+    use windows::core::PCWSTR;
 
-    struct ScreenDcGuard(HDC);
-
-    impl ScreenDcGuard {
-        fn get() -> Option<Self> {
-            let hdc = unsafe { GetDC(None) };
-            if hdc.is_invalid() {
-                None
-            } else {
-                Some(Self(hdc))
-            }
-        }
-    }
-
-    impl Drop for ScreenDcGuard {
-        fn drop(&mut self) {
-            unsafe {
-                ReleaseDC(None, self.0);
-            }
+    fn acquire_screen_dc() -> Option<ScreenDcGuard> {
+        // SAFETY: `GetDC(None)` acquires a DC for the entire screen; wrapped immediately
+        // in `ScreenDcGuard` if valid so `ReleaseDC` runs on all return paths.
+        let hdc = unsafe { GetDC(None) };
+        if hdc.is_invalid() {
+            None
+        } else {
+            Some(ScreenDcGuard(hdc))
         }
     }
 
@@ -197,6 +187,7 @@ mod win_gdi {
     impl Drop for BitmapGuard {
         fn drop(&mut self) {
             if !self.0.is_invalid() {
+                // SAFETY: `BitmapGuard` owns the `HBITMAP`.
                 unsafe {
                     let _ = DeleteObject(HGDIOBJ(self.0.0));
                 }
@@ -209,15 +200,12 @@ mod win_gdi {
     impl Drop for IconGuard {
         fn drop(&mut self) {
             if !self.0.is_invalid() {
+                // SAFETY: `IconGuard` owns the `HICON`.
                 unsafe {
                     let _ = DestroyIcon(self.0);
                 }
             }
         }
-    }
-
-    fn wide_null(s: &str) -> Vec<u16> {
-        OsStr::new(s).encode_wide().chain(Some(0)).collect()
     }
 
     fn read_bitmap_bgra(hdc: HDC, hbitmap: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
@@ -275,12 +263,17 @@ mod win_gdi {
         mut pixels: Vec<u8>,
         mask_bgra: Option<&[u8]>,
     ) -> Option<Vec<u8>> {
-        let has_alpha = pixels.chunks_exact(4).any(|px| px[3] != 0);
+        let has_alpha = pixels.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
 
         if !has_alpha {
             if let Some(mask) = mask_bgra {
                 if mask.len() == pixels.len() {
-                    for (px, mpx) in pixels.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
+                    for (px, mpx) in pixels
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(mask.as_chunks::<4>().0.iter())
+                    {
                         px[3] = if mpx[0] == 0 && mpx[1] == 0 && mpx[2] == 0 {
                             255
                         } else {
@@ -288,21 +281,23 @@ mod win_gdi {
                         };
                     }
                 } else {
-                    for px in pixels.chunks_exact_mut(4) {
+                    for px in pixels.as_chunks_mut::<4>().0.iter_mut() {
                         px[3] = 255;
                     }
                 }
             } else {
-                for px in pixels.chunks_exact_mut(4) {
+                for px in pixels.as_chunks_mut::<4>().0.iter_mut() {
                     px[3] = 255;
                 }
             }
         } else {
             let seems_premultiplied = pixels
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .all(|px| px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3]);
             if seems_premultiplied {
-                for px in pixels.chunks_exact_mut(4) {
+                for px in pixels.as_chunks_mut::<4>().0.iter_mut() {
                     let a = px[3];
                     if a > 0 && a < 255 {
                         px[0] = ((u16::from(px[0]) * 255) / u16::from(a)).min(255) as u8;
@@ -313,7 +308,7 @@ mod win_gdi {
             }
         }
 
-        for px in pixels.chunks_exact_mut(4) {
+        for px in pixels.as_chunks_mut::<4>().0.iter_mut() {
             px.swap(0, 2);
         }
 
@@ -334,7 +329,7 @@ mod win_gdi {
         let color_guard = BitmapGuard(icon_info.hbmColor);
         let mask_guard = BitmapGuard(icon_info.hbmMask);
 
-        let hdc = ScreenDcGuard::get()?;
+        let hdc = acquire_screen_dc()?;
         if !color_guard.0.is_invalid() {
             let (width, height, color_bgra) = read_bitmap_bgra(hdc.0, color_guard.0)?;
             let mask_bgra = if !mask_guard.0.is_invalid() {
@@ -383,7 +378,7 @@ mod win_gdi {
         };
 
         let bm_guard = BitmapGuard(hbitmap);
-        let hdc = ScreenDcGuard::get()?;
+        let hdc = acquire_screen_dc()?;
         let (width, height, bgra) = read_bitmap_bgra(hdc.0, bm_guard.0)?;
         bgra_to_png(width, height, bgra, None)
     }

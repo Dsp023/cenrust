@@ -1,4 +1,4 @@
-use crate::theme::Appearance;
+use crate::theme::{Appearance, RowDensity, ThemePreset, parse_hex_color};
 use auto_launch::{AutoLaunch, AutoLaunchBuilder, WindowsEnableMode};
 use global_hotkey::hotkey::HotKey;
 use serde::{Deserialize, Serialize};
@@ -8,6 +8,8 @@ use std::path::PathBuf;
 pub const DEFAULT_TOGGLE_HOTKEY: &str = "Alt+Space";
 pub const DEFAULT_CLIPBOARD_HOTKEY: &str = "Alt+V";
 pub const DEFAULT_MAX_RESULTS: usize = 8;
+pub const DEFAULT_WINDOW_WIDTH: f32 = 640.0;
+pub const DEFAULT_CORNER_RADIUS: u8 = 8;
 
 pub fn default_excluded_dirs() -> Vec<String> {
     vec![
@@ -37,6 +39,14 @@ fn default_max_results() -> usize {
     DEFAULT_MAX_RESULTS
 }
 
+fn default_window_width() -> u16 {
+    DEFAULT_WINDOW_WIDTH as u16
+}
+
+fn default_corner_radius() -> u8 {
+    DEFAULT_CORNER_RADIUS
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum FileManager {
@@ -55,10 +65,28 @@ pub struct CenrustSettings {
     pub launch_at_startup: bool,
     #[serde(default = "default_true")]
     pub hide_on_blur: bool,
+    #[serde(default)]
+    pub clear_query_on_hide: bool,
+    #[serde(default)]
+    pub pause_clipboard_capture: bool,
     #[serde(default = "default_max_results")]
     pub max_results: usize,
     #[serde(default)]
     pub appearance: Appearance,
+    #[serde(default)]
+    pub theme_preset: Option<ThemePreset>,
+    #[serde(default)]
+    pub custom_accent_hex: Option<String>,
+    #[serde(default)]
+    pub row_density: RowDensity,
+    #[serde(default = "default_window_width")]
+    pub window_width: u16,
+    #[serde(default = "default_corner_radius")]
+    pub corner_radius: u8,
+    #[serde(default = "default_true")]
+    pub show_footer_hints: bool,
+    #[serde(default = "default_true")]
+    pub show_row_badges: bool,
     #[serde(default)]
     pub file_manager: FileManager,
     #[serde(default)]
@@ -75,8 +103,17 @@ impl Default for CenrustSettings {
             clipboard_hotkey: default_clipboard_hotkey(),
             launch_at_startup: false,
             hide_on_blur: true,
+            clear_query_on_hide: false,
+            pause_clipboard_capture: false,
             max_results: DEFAULT_MAX_RESULTS,
             appearance: Appearance::System,
+            theme_preset: Some(ThemePreset::Ferrite),
+            custom_accent_hex: None,
+            row_density: RowDensity::Comfortable,
+            window_width: default_window_width(),
+            corner_radius: DEFAULT_CORNER_RADIUS,
+            show_footer_hints: true,
+            show_row_badges: true,
             file_manager: FileManager::Explorer,
             rustyfiles_path: None,
             extra_search_dirs: Vec::new(),
@@ -86,6 +123,11 @@ impl Default for CenrustSettings {
 }
 
 impl CenrustSettings {
+    pub fn effective_theme_preset(&self) -> ThemePreset {
+        self.theme_preset
+            .unwrap_or_else(|| ThemePreset::from_legacy(self.appearance))
+    }
+
     pub fn sanitize(&mut self) {
         self.toggle_hotkey = self.toggle_hotkey.trim().to_string();
         if self.toggle_hotkey.is_empty() {
@@ -96,6 +138,20 @@ impl CenrustSettings {
             self.clipboard_hotkey = default_clipboard_hotkey();
         }
         self.max_results = self.max_results.clamp(3, 15);
+        self.window_width = self.window_width.clamp(520, 820);
+        self.corner_radius = self.corner_radius.clamp(0, 16);
+        if self.theme_preset.is_none() {
+            self.theme_preset = Some(ThemePreset::from_legacy(self.appearance));
+        }
+        self.custom_accent_hex = self
+            .custom_accent_hex
+            .as_ref()
+            .map(|s| s.trim().to_string())
+            .filter(|s| parse_hex_color(s).is_some())
+            .map(|s| {
+                let raw = s.strip_prefix('#').unwrap_or(&s);
+                format!("#{}", raw.to_ascii_uppercase())
+            });
         self.rustyfiles_path = self
             .rustyfiles_path
             .as_ref()
@@ -197,5 +253,29 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
     } else {
         al.disable()
             .map_err(|err| format!("Failed to disable Windows startup: {err}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_default_and_toml_roundtrip() {
+        let original = CenrustSettings::default();
+        let serialized = toml::to_string_pretty(&original).expect("serialize settings");
+        let parsed: CenrustSettings = toml::from_str(&serialized).expect("deserialize settings");
+        assert_eq!(parsed.window_width, original.window_width);
+        assert_eq!(parsed.corner_radius, original.corner_radius);
+        assert_eq!(parsed.max_results, original.max_results);
+        assert_eq!(parsed.theme_preset, original.theme_preset);
+        assert_eq!(parsed.row_density, original.row_density);
+    }
+
+    #[test]
+    fn parse_hotkey_accepts_valid_and_rejects_invalid() {
+        assert!(parse_hotkey("Alt+Space", "Toggle").is_ok());
+        assert!(parse_hotkey("Ctrl+Shift+K", "Clipboard").is_ok());
+        assert!(parse_hotkey("NotAKey+Bogus", "Bad").is_err());
     }
 }

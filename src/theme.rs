@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::sync::Arc;
 
+/// Legacy 3-way appearance enum kept for seamless migration from v0.1.0 `config.json`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Appearance {
@@ -12,6 +13,87 @@ pub enum Appearance {
     System,
 }
 
+/// Original CenRust theme presets.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemePreset {
+    #[default]
+    SystemAuto,
+    Obsidian,
+    MicaGlass,
+    Ferrite,
+    PaperLight,
+    Frost,
+}
+
+impl ThemePreset {
+    pub const ALL: &'static [ThemePreset] = &[
+        ThemePreset::SystemAuto,
+        ThemePreset::Obsidian,
+        ThemePreset::MicaGlass,
+        ThemePreset::Ferrite,
+        ThemePreset::PaperLight,
+        ThemePreset::Frost,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemePreset::SystemAuto => "System",
+            ThemePreset::Obsidian => "Obsidian",
+            ThemePreset::MicaGlass => "Mica Glass",
+            ThemePreset::Ferrite => "Ferrite",
+            ThemePreset::PaperLight => "Paper Light",
+            ThemePreset::Frost => "Frost",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            ThemePreset::SystemAuto => "Follows Windows light or dark mode",
+            ThemePreset::Obsidian => "Deep neutral dark with crisp contrast",
+            ThemePreset::MicaGlass => "Translucent frosted dark glass surface",
+            ThemePreset::Ferrite => "Warm dark slate with copper-orange accent",
+            ThemePreset::PaperLight => "Clean daylight paper surface",
+            ThemePreset::Frost => "Cool translucent light frost surface",
+        }
+    }
+
+    pub fn from_legacy(appearance: Appearance) -> Self {
+        match appearance {
+            Appearance::Light => ThemePreset::PaperLight,
+            Appearance::Dark => ThemePreset::Obsidian,
+            Appearance::System => ThemePreset::SystemAuto,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RowDensity {
+    Compact,
+    #[default]
+    Comfortable,
+}
+
+impl RowDensity {
+    pub fn row_height(self) -> f32 {
+        match self {
+            RowDensity::Compact => 36.0,
+            RowDensity::Comfortable => 44.0,
+        }
+    }
+}
+
+/// Built-in accent color presets (original CenRust palette).
+pub const ACCENT_PRESETS: &[(&str, &str)] = &[
+    ("Ferrite", "#FF8A3D"),
+    ("Cobalt", "#4F8CFF"),
+    ("Emerald", "#22C55E"),
+    ("Amber", "#F59E0B"),
+    ("Rose", "#F43F5E"),
+    ("Slate", "#94A3B8"),
+];
+
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
     pub is_dark: bool,
@@ -19,6 +101,7 @@ pub struct Palette {
     pub line: Color32,
     pub sel: Color32,
     pub accent: Color32,
+    pub on_accent: Color32,
     pub selection_bg: Color32,
     pub keycap_bg: Color32,
     pub keycap_border: Color32,
@@ -28,63 +111,168 @@ pub struct Palette {
     pub danger: Color32,
     pub ok: Color32,
     pub settings_bg: Color32,
+    pub settings_sidebar: Color32,
+    pub settings_card: Color32,
+    pub settings_selected: Color32,
+    pub settings_switch_off: Color32,
 }
 
-pub fn light_palette() -> Palette {
+/// Parses `#RRGGBB` or `RRGGBB` into a `Color32`.
+pub fn parse_hex_color(raw: &str) -> Option<Color32> {
+    let hex = raw.trim().strip_prefix('#').unwrap_or(raw.trim());
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some(Color32::from_rgb(r, g, b))
+}
+
+/// Picks crisp readable foreground text color on top of an accent fill.
+pub fn contrast_text_on(bg: Color32) -> Color32 {
+    let luma = 0.299 * f32::from(bg.r()) + 0.587 * f32::from(bg.g()) + 0.114 * f32::from(bg.b());
+    if luma > 150.0 {
+        Color32::from_rgb(0x16, 0x16, 0x17)
+    } else {
+        Color32::WHITE
+    }
+}
+
+pub fn paper_light_palette() -> Palette {
+    let accent = Color32::from_rgb(0xB8, 0x47, 0x00);
     Palette {
         is_dark: false,
         bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
         line: Color32::from_rgb(0xE2, 0xE2, 0xE4),
         sel: Color32::from_rgb(0xEF, 0xEF, 0xF1),
-        accent: Color32::from_rgb(0xB8, 0x47, 0x00),
+        accent,
+        on_accent: contrast_text_on(accent),
         selection_bg: Color32::from_rgba_unmultiplied(20, 22, 28, 24),
-        keycap_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 138),
+        keycap_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 165),
         keycap_border: Color32::from_rgba_unmultiplied(20, 22, 28, 28),
         text_primary: Color32::from_rgb(0x18, 0x18, 0x1A),
-        text_muted: Color32::from_rgb(0x6E, 0x6E, 0x73),
+        text_muted: Color32::from_rgb(0x66, 0x66, 0x6B),
         icon_stroke: Color32::from_rgb(0x23, 0x26, 0x2E),
         danger: Color32::from_rgb(0xDC, 0x26, 0x26),
         ok: Color32::from_rgb(0x15, 0x80, 0x3D),
         settings_bg: Color32::from_rgb(0xF4, 0xF4, 0xF5),
+        settings_sidebar: Color32::from_rgb(0xEA, 0xEA, 0xEC),
+        settings_card: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        settings_selected: Color32::from_rgb(0xE0, 0xE0, 0xE3),
+        settings_switch_off: Color32::from_rgb(0xC4, 0xC4, 0xC9),
     }
 }
 
-pub fn dark_palette() -> Palette {
+pub fn frost_palette() -> Palette {
+    let accent = Color32::from_rgb(0x1D, 0x6F, 0xD1);
+    Palette {
+        is_dark: false,
+        bg: Color32::from_rgba_unmultiplied(0xF0, 0xF5, 0xFA, 236),
+        line: Color32::from_rgba_unmultiplied(0xC8, 0xD6, 0xE5, 210),
+        sel: Color32::from_rgba_unmultiplied(0xDC, 0xE8, 0xF5, 235),
+        accent,
+        on_accent: contrast_text_on(accent),
+        selection_bg: Color32::from_rgba_unmultiplied(29, 111, 209, 32),
+        keycap_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 190),
+        keycap_border: Color32::from_rgba_unmultiplied(28, 48, 72, 34),
+        text_primary: Color32::from_rgb(0x14, 0x1D, 0x26),
+        text_muted: Color32::from_rgb(0x52, 0x62, 0x73),
+        icon_stroke: Color32::from_rgb(0x20, 0x30, 0x42),
+        danger: Color32::from_rgb(0xDC, 0x26, 0x26),
+        ok: Color32::from_rgb(0x15, 0x80, 0x3D),
+        settings_bg: Color32::from_rgb(0xEE, 0xF3, 0xF8),
+        settings_sidebar: Color32::from_rgb(0xE2, 0xEA, 0xF2),
+        settings_card: Color32::from_rgb(0xF9, 0xFB, 0xFE),
+        settings_selected: Color32::from_rgb(0xD6, 0xE2, 0xEF),
+        settings_switch_off: Color32::from_rgb(0xB8, 0xC6, 0xD6),
+    }
+}
+
+pub fn obsidian_palette() -> Palette {
+    let accent = Color32::from_rgb(0xFF, 0x8A, 0x3D);
     Palette {
         is_dark: true,
         bg: Color32::from_rgb(0x16, 0x16, 0x17),
         line: Color32::from_rgb(0x2C, 0x2C, 0x2F),
         sel: Color32::from_rgb(0x29, 0x29, 0x2C),
-        accent: Color32::from_rgb(0xFF, 0x8A, 0x3D),
+        accent,
+        on_accent: contrast_text_on(accent),
         selection_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 42),
         keycap_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 26),
         keycap_border: Color32::from_rgba_unmultiplied(255, 255, 255, 46),
         text_primary: Color32::from_rgb(0xED, 0xED, 0xEE),
-        text_muted: Color32::from_rgb(0x8E, 0x8E, 0x93),
+        text_muted: Color32::from_rgb(0x98, 0x98, 0x9D),
         icon_stroke: Color32::from_rgb(0xE4, 0xE6, 0xEC),
         danger: Color32::from_rgb(0xF8, 0x71, 0x71),
         ok: Color32::from_rgb(0x86, 0xEF, 0xAC),
         settings_bg: Color32::from_rgb(0x16, 0x16, 0x17),
+        settings_sidebar: Color32::from_rgb(0x1D, 0x1D, 0x1F),
+        settings_card: Color32::from_rgb(0x20, 0x20, 0x23),
+        settings_selected: Color32::from_rgb(0x33, 0x33, 0x37),
+        settings_switch_off: Color32::from_rgb(0x48, 0x48, 0x4D),
+    }
+}
+
+pub fn mica_glass_palette() -> Palette {
+    let accent = Color32::from_rgb(0x60, 0xA5, 0xFA);
+    Palette {
+        is_dark: true,
+        bg: Color32::from_rgba_unmultiplied(0x18, 0x1A, 0x20, 224),
+        line: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 38),
+        sel: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 28),
+        accent,
+        on_accent: contrast_text_on(accent),
+        selection_bg: Color32::from_rgba_unmultiplied(96, 165, 250, 52),
+        keycap_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 22),
+        keycap_border: Color32::from_rgba_unmultiplied(255, 255, 255, 42),
+        text_primary: Color32::from_rgb(0xF1, 0xF3, 0xF8),
+        text_muted: Color32::from_rgb(0x9E, 0xA6, 0xB5),
+        icon_stroke: Color32::from_rgb(0xE8, 0xEC, 0xF4),
+        danger: Color32::from_rgb(0xF8, 0x71, 0x71),
+        ok: Color32::from_rgb(0x86, 0xEF, 0xAC),
+        settings_bg: Color32::from_rgb(0x17, 0x19, 0x1E),
+        settings_sidebar: Color32::from_rgb(0x1D, 0x20, 0x27),
+        settings_card: Color32::from_rgb(0x22, 0x25, 0x2D),
+        settings_selected: Color32::from_rgb(0x31, 0x36, 0x42),
+        settings_switch_off: Color32::from_rgb(0x45, 0x4B, 0x58),
+    }
+}
+
+pub fn ferrite_palette() -> Palette {
+    let accent = Color32::from_rgb(0xFF, 0x8A, 0x3D);
+    Palette {
+        is_dark: true,
+        bg: Color32::from_rgb(0x19, 0x16, 0x14),
+        line: Color32::from_rgb(0x36, 0x2E, 0x29),
+        sel: Color32::from_rgb(0x2E, 0x26, 0x21),
+        accent,
+        on_accent: contrast_text_on(accent),
+        selection_bg: Color32::from_rgba_unmultiplied(255, 138, 61, 48),
+        keycap_bg: Color32::from_rgba_unmultiplied(255, 226, 204, 24),
+        keycap_border: Color32::from_rgba_unmultiplied(255, 178, 128, 42),
+        text_primary: Color32::from_rgb(0xF4, 0xEE, 0xE8),
+        text_muted: Color32::from_rgb(0xA6, 0x98, 0x8C),
+        icon_stroke: Color32::from_rgb(0xEB, 0xDF, 0xD3),
+        danger: Color32::from_rgb(0xF8, 0x71, 0x71),
+        ok: Color32::from_rgb(0x86, 0xEF, 0xAC),
+        settings_bg: Color32::from_rgb(0x19, 0x16, 0x14),
+        settings_sidebar: Color32::from_rgb(0x20, 0x1C, 0x19),
+        settings_card: Color32::from_rgb(0x25, 0x20, 0x1C),
+        settings_selected: Color32::from_rgb(0x38, 0x2E, 0x27),
+        settings_switch_off: Color32::from_rgb(0x4E, 0x42, 0x39),
     }
 }
 
 #[cfg(windows)]
 pub fn system_prefers_light() -> bool {
-    use windows::core::w;
+    use crate::win_util::RegKeyGuard;
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::System::Registry::{
-        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
-        REG_DWORD, REG_VALUE_TYPE,
+        HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD, REG_VALUE_TYPE, RegOpenKeyExW,
+        RegQueryValueExW,
     };
-
-    struct RegKeyGuard(HKEY);
-    impl Drop for RegKeyGuard {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = RegCloseKey(self.0);
-            }
-        }
-    }
+    use windows::core::w;
 
     let mut hkey = HKEY::default();
     let status = unsafe {
@@ -126,40 +314,58 @@ pub fn system_prefers_light() -> bool {
     false
 }
 
-pub fn resolve_palette(appearance: Appearance) -> Palette {
-    match appearance {
-        Appearance::Light => light_palette(),
-        Appearance::Dark => dark_palette(),
-        Appearance::System => {
+pub fn resolve_theme_palette(preset: ThemePreset, custom_accent: Option<&str>) -> Palette {
+    let mut p = match preset {
+        ThemePreset::SystemAuto => {
             if system_prefers_light() {
-                light_palette()
+                paper_light_palette()
             } else {
-                dark_palette()
+                obsidian_palette()
             }
         }
+        ThemePreset::Obsidian => obsidian_palette(),
+        ThemePreset::MicaGlass => mica_glass_palette(),
+        ThemePreset::Ferrite => ferrite_palette(),
+        ThemePreset::PaperLight => paper_light_palette(),
+        ThemePreset::Frost => frost_palette(),
+    };
+
+    if let Some(hex) = custom_accent
+        && let Some(accent) = parse_hex_color(hex)
+    {
+        p.accent = accent;
+        p.on_accent = contrast_text_on(accent);
     }
+    p
 }
 
 pub fn install_windows_fonts(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
+    let mut fonts = FontDefinitions::empty();
 
-    let prop_bytes = fs::read(r"C:\Windows\Fonts\SegUIVar.ttf")
-        .or_else(|_| fs::read(r"C:\Windows\Fonts\segoeui.ttf"))
+    let fonts_dir = std::env::var_os("WINDIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
+        .join("Fonts");
+
+    let prop_bytes = fs::read(fonts_dir.join("SegUIVar.ttf"))
+        .or_else(|_| fs::read(fonts_dir.join("segoeui.ttf")))
+        .or_else(|_| fs::read(fonts_dir.join("arial.ttf")))
         .ok();
+
     if let Some(bytes) = prop_bytes {
-        fonts
-            .font_data
-            .insert("win_ui".to_owned(), Arc::new(FontData::from_owned(bytes)));
+        let data = Arc::new(FontData::from_owned(bytes));
+        fonts.font_data.insert("win_ui".to_owned(), data);
         fonts
             .families
             .entry(FontFamily::Proportional)
             .or_default()
-            .insert(0, "win_ui".to_owned());
+            .push("win_ui".to_owned());
     }
 
-    let mono_bytes = fs::read(r"C:\Windows\Fonts\CascadiaMono.ttf")
-        .or_else(|_| fs::read(r"C:\Windows\Fonts\consola.ttf"))
+    let mono_bytes = fs::read(fonts_dir.join("CascadiaMono.ttf"))
+        .or_else(|_| fs::read(fonts_dir.join("consola.ttf")))
         .ok();
+
     if let Some(bytes) = mono_bytes {
         fonts
             .font_data
@@ -168,10 +374,33 @@ pub fn install_windows_fonts(ctx: &egui::Context) {
             .families
             .entry(FontFamily::Monospace)
             .or_default()
-            .insert(0, "win_mono".to_owned());
+            .push("win_mono".to_owned());
+    } else if fonts.font_data.contains_key("win_ui") {
+        // Ensure monospace never panics if Cascadia Mono / Consolas are absent.
+        fonts
+            .families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .push("win_ui".to_owned());
     }
 
-    ctx.set_fonts(fonts);
+    // Add proportional as fallback for monospace glyphs (e.g. ellipsis, arrows, dashes).
+    if fonts.font_data.contains_key("win_ui")
+        && fonts
+            .families
+            .get(&FontFamily::Monospace)
+            .is_some_and(|list| !list.iter().any(|n| n == "win_ui"))
+    {
+        fonts
+            .families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .push("win_ui".to_owned());
+    }
+
+    if !fonts.font_data.is_empty() {
+        ctx.set_fonts(fonts);
+    }
 }
 
 pub fn apply_clean_visuals(ctx: &egui::Context, p: Palette, transparent_panels: bool) {
@@ -244,7 +473,41 @@ pub fn apply_clean_visuals(ctx: &egui::Context, p: Palette, transparent_panels: 
         active_handle_opacity: 0.36,
         interact_background_opacity: 0.0,
         interact_handle_opacity: 0.50,
-        ..style.spacing.scroll
     };
     ctx.set_style(style);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_hex_color_with_or_without_hash() {
+        assert_eq!(
+            parse_hex_color("#FF8A3D"),
+            Some(Color32::from_rgb(255, 138, 61))
+        );
+        assert_eq!(
+            parse_hex_color("4f8cff"),
+            Some(Color32::from_rgb(79, 140, 255))
+        );
+        assert_eq!(parse_hex_color("#12345"), None);
+        assert_eq!(parse_hex_color("zzzzzz"), None);
+    }
+
+    #[test]
+    fn contrast_text_picks_readable_foreground() {
+        assert_eq!(
+            contrast_text_on(Color32::WHITE),
+            Color32::from_rgb(22, 22, 23)
+        );
+        assert_eq!(contrast_text_on(Color32::BLACK), Color32::WHITE);
+    }
+
+    #[test]
+    fn resolve_theme_palette_applies_custom_accent() {
+        let p = resolve_theme_palette(ThemePreset::Ferrite, Some("#22C55E"));
+        assert_eq!(p.accent, Color32::from_rgb(34, 197, 94));
+        assert!(p.is_dark);
+    }
 }

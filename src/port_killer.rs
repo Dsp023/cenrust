@@ -3,22 +3,13 @@ use std::collections::HashSet;
 
 #[cfg(windows)]
 fn process_name_for_pid(pid: u32) -> String {
+    use crate::win_util::HandleGuard;
     use std::path::Path;
-    use windows::core::PWSTR;
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION,
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
     };
-
-    struct ProcessGuard(HANDLE);
-    impl Drop for ProcessGuard {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
+    use windows::core::PWSTR;
 
     if pid == 0 {
         return "System Idle".to_string();
@@ -31,7 +22,7 @@ fn process_name_for_pid(pid: u32) -> String {
         let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
             return format!("PID {pid}");
         };
-        let guard = ProcessGuard(handle);
+        let guard = HandleGuard(handle);
         let mut buf = vec![0u16; 512];
         let mut len = buf.len() as u32;
         if QueryFullProcessImageNameW(
@@ -200,17 +191,8 @@ pub fn search_listening_ports(_query: &str, _max_results: usize) -> Vec<AppEntry
 
 #[cfg(windows)]
 pub fn terminate_port_process(target: &str) -> Result<String, String> {
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
-
-    struct ProcessGuard(HANDLE);
-    impl Drop for ProcessGuard {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
+    use crate::win_util::HandleGuard;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
 
     let mut parts = target.splitn(3, '|');
     let pid: u32 = parts
@@ -227,7 +209,7 @@ pub fn terminate_port_process(target: &str) -> Result<String, String> {
     unsafe {
         let handle = OpenProcess(PROCESS_TERMINATE, false, pid)
             .map_err(|err| format!("Access denied opening PID {pid} ({name}): {err}"))?;
-        let guard = ProcessGuard(handle);
+        let guard = HandleGuard(handle);
         TerminateProcess(guard.0, 1)
             .map_err(|err| format!("Failed to terminate PID {pid} ({name}): {err}"))?;
     }

@@ -2,9 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "release/**", "feat/**"]
   pull_request:
     branches: [main]
+
+env:
+  MAX_BINARY_BYTES: 5000000
 
 jobs:
   check-windows:
@@ -20,8 +23,38 @@ jobs:
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
 
-      - name: Check compilation
-        run: cargo check --locked
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Run unit tests
+        run: cargo test --locked
 
       - name: Build release binary
         run: cargo build --release --locked
+
+      - name: Enforce release binary size (< 5 MB)
+        shell: pwsh
+        run: |
+          $exe = Get-Item "target\release\cenrust.exe"
+          $bytes = $exe.Length
+          $mb = [math]::Round($bytes / 1MB, 2)
+          $maxBytes = [int64]$env:MAX_BINARY_BYTES
+          $headroomKb = [math]::Round(($maxBytes - $bytes) / 1KB, 1)
+
+          $summary = @"
+          ### Release Binary Size
+          - File: ``cenrust.exe``
+          - Size: **$bytes bytes** ($mb MB)
+          - Budget: **$maxBytes bytes** (5.00 MB decimal)
+          - Headroom: **$headroomKb KB**
+          "@
+          $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          Write-Host "cenrust.exe: $bytes bytes ($mb MB), headroom: $headroomKb KB"
+
+          if ($bytes -ge $maxBytes) {
+            Write-Error "Binary size $bytes bytes exceeds budget ($maxBytes bytes)!"
+            exit 1
+          }

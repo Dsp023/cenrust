@@ -83,7 +83,11 @@ fn search_with_everything(_query: &str, _max_results: usize) -> Option<Vec<AppEn
 fn should_skip_dir(path: &Path, excluded_dirs: &[String]) -> bool {
     path.file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|name| excluded_dirs.iter().any(|skip| name.eq_ignore_ascii_case(skip)))
+        .is_some_and(|name| {
+            excluded_dirs
+                .iter()
+                .any(|skip| name.eq_ignore_ascii_case(skip))
+        })
 }
 
 fn search_user_folders(
@@ -102,13 +106,9 @@ fn search_user_folders(
             .follow_links(false)
             .into_iter()
             .filter_entry(|entry| {
-                if entry.depth() > 0
+                !(entry.depth() > 0
                     && entry.file_type().is_dir()
-                    && should_skip_dir(entry.path(), excluded_dirs)
-                {
-                    return false;
-                }
-                true
+                    && should_skip_dir(entry.path(), excluded_dirs))
             });
 
         for item in walker.filter_map(Result::ok) {
@@ -174,7 +174,8 @@ pub fn search_files_sync(
         return vec![AppEntry {
             id: "file:placeholder".to_string(),
             name: "Search files in Desktop, Documents & Downloads...".to_string(),
-            subtitle: "Type a filename after 'f ' (uses Everything es.exe if installed)".to_string(),
+            subtitle: "Type a filename after 'f ' (uses Everything es.exe if installed)"
+                .to_string(),
             launch_target: String::new(),
             entry_type: "file".to_string(),
             icon_png: None,
@@ -188,7 +189,10 @@ pub fn search_files_sync(
     search_user_folders(trimmed, extra_dirs, excluded_dirs, max_results)
 }
 
-pub fn resolve_rustyfiles_exe(saved_path: Option<&str>, apps: &[AppEntry]) -> Option<PathBuf> {
+pub fn resolve_rustyfiles_exe(
+    saved_path: Option<&str>,
+    apps: &[std::sync::Arc<AppEntry>],
+) -> Option<PathBuf> {
     if let Some(raw) = saved_path {
         let trimmed = raw.trim().trim_matches('"');
         if !trimmed.is_empty() {
@@ -246,7 +250,7 @@ pub fn open_in_file_manager(
     target: &str,
     select_file: bool,
     settings: &CenrustSettings,
-    apps: &[AppEntry],
+    apps: &[std::sync::Arc<AppEntry>],
 ) -> Result<Option<String>, String> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
@@ -283,7 +287,7 @@ pub fn open_in_file_manager(
     target: &str,
     _select_file: bool,
     _settings: &CenrustSettings,
-    _apps: &[AppEntry],
+    _apps: &[std::sync::Arc<AppEntry>],
 ) -> Result<Option<String>, String> {
     Err(format!("Opening '{target}' is only supported on Windows"))
 }
@@ -293,19 +297,21 @@ pub fn browse_for_exe() -> Option<String> {
     use std::ffi::OsString;
     use std::mem::size_of;
     use std::os::windows::ffi::OsStringExt;
-    use windows::core::{w, PWSTR};
     use windows::Win32::UI::Controls::Dialogs::{
         GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
     };
+    use windows::core::{PWSTR, w};
 
     let mut buffer = vec![0u16; 520];
-    let mut ofn = OPENFILENAMEW::default();
-    ofn.lStructSize = size_of::<OPENFILENAMEW>() as u32;
-    ofn.lpstrFilter = w!("Executable files (*.exe)\0*.exe\0All files (*.*)\0*.*\0\0");
-    ofn.lpstrFile = PWSTR(buffer.as_mut_ptr());
-    ofn.nMaxFile = buffer.len() as u32;
-    ofn.lpstrTitle = w!("Select rustyfiles.exe");
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        lpstrFilter: w!("Executable files (*.exe)\0*.exe\0All files (*.*)\0*.*\0\0"),
+        lpstrFile: PWSTR(buffer.as_mut_ptr()),
+        nMaxFile: buffer.len() as u32,
+        lpstrTitle: w!("Select rustyfiles.exe"),
+        Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
 
     let ok = unsafe { GetOpenFileNameW(&mut ofn).as_bool() };
     if !ok {
@@ -315,11 +321,7 @@ pub fn browse_for_exe() -> Option<String> {
     let path = OsString::from_wide(&buffer[..len])
         .to_string_lossy()
         .to_string();
-    if path.is_empty() {
-        None
-    } else {
-        Some(path)
-    }
+    if path.is_empty() { None } else { Some(path) }
 }
 
 #[cfg(not(windows))]

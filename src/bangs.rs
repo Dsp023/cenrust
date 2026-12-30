@@ -16,6 +16,8 @@ pub struct BangDef {
 pub struct BangsConfig {
     pub bangs: BTreeMap<String, BangDef>,
     pub aliases: BTreeMap<String, String>,
+    pub snippets: BTreeMap<String, String>,
+    pub pinned: Vec<String>,
 }
 
 impl Default for BangsConfig {
@@ -52,6 +54,8 @@ impl Default for BangsConfig {
         Self {
             bangs,
             aliases: BTreeMap::new(),
+            snippets: BTreeMap::new(),
+            pinned: Vec::new(),
         }
     }
 }
@@ -165,4 +169,61 @@ pub fn match_aliases(query_lower: &str, cfg: &BangsConfig) -> Vec<AppEntry> {
             icon_png: None,
         })
         .collect()
+}
+
+pub fn match_snippets(query_lower: &str, cfg: &BangsConfig) -> Vec<AppEntry> {
+    if query_lower.is_empty() {
+        return Vec::new();
+    }
+    cfg.snippets
+        .iter()
+        .filter(|(name, _)| name.to_lowercase().contains(query_lower))
+        .map(|(name, text)| {
+            let preview: String = text.lines().next().unwrap_or("").chars().take(60).collect();
+            AppEntry {
+                id: format!("snippet:{name}"),
+                name: name.clone(),
+                subtitle: format!("Snippet · {preview}"),
+                launch_target: text.clone(),
+                entry_type: "dev_copy".to_string(),
+                icon_png: None,
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn url_encode_preserves_unreserved_and_escapes_symbols() {
+        assert_eq!(url_encode("abc-123_4.5~6"), "abc-123_4.5~6");
+        assert_eq!(url_encode("rust lang & docs"), "rust+lang+%26+docs");
+    }
+
+    #[test]
+    fn matches_snippets_case_insensitively() {
+        let mut cfg = BangsConfig::default();
+        cfg.snippets
+            .insert("sig".to_string(), "Best regards,\nCenRust".to_string());
+        let matches = match_snippets("sig", &cfg);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].name, "sig");
+        assert!(matches[0].subtitle.contains("Best regards,"));
+    }
+
+    #[test]
+    fn matches_bang_prefix_and_encodes_query() {
+        let mut cfg = BangsConfig::default();
+        cfg.bangs.insert(
+            "g".to_string(),
+            BangDef {
+                name: "Example".to_string(),
+                url: "https://example.com/?q={query}".to_string(),
+            },
+        );
+        let entry = match_bang("!g rust 2024", &cfg).expect("bang should match");
+        assert_eq!(entry.launch_target, "https://example.com/?q=rust+2024");
+    }
 }

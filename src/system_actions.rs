@@ -89,12 +89,19 @@ pub const BUILTIN_ACTIONS: &[BuiltinAction] = &[
         subtitle: "Configure hotkeys, theme, search folders, and index",
         launch_target: "settings",
         entry_type: "action",
-        keywords: &["cenrust settings", "cenrust preferences", "preferences", "config", "hotkey", "theme"],
+        keywords: &[
+            "cenrust settings",
+            "cenrust preferences",
+            "preferences",
+            "config",
+            "hotkey",
+            "theme",
+        ],
     },
 ];
 
 impl BuiltinAction {
-    pub fn to_app_entry(&self) -> AppEntry {
+    pub fn to_app_entry(self) -> AppEntry {
         AppEntry {
             id: self.id.to_string(),
             name: self.name.to_string(),
@@ -110,9 +117,7 @@ impl BuiltinAction {
 pub fn execute_system_action(action: &str) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
-    use windows::Win32::UI::Shell::{
-        SHEmptyRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI,
-    };
+    use windows::Win32::UI::Shell::{SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHEmptyRecycleBinW};
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -166,5 +171,7 @@ pub fn execute_system_action(action: &str) -> Result<(), String> {
 
 #[cfg(not(windows))]
 pub fn execute_system_action(action: &str) -> Result<(), String> {
-    Err(format!("System action '{action}' is only supported on Windows"))
+    Err(format!(
+        "System action '{action}' is only supported on Windows"
+    ))
 }
