@@ -58,9 +58,129 @@ fn unix_to_iso8601_utc(secs: u64) -> String {
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
 }
 
-/// Returns built-in dev/utility entries when the query matches `uuid`, `now`/`ts`, `b64 <text>`, or `hex`/`color`.
+/// RFC 4648 Base64 decoder (ignores ASCII whitespace, rejects invalid characters/length).
+pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    let cleaned: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if cleaned.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !cleaned.len().is_multiple_of(4) {
+        return Err("Base64 length must be a multiple of 4".to_string());
+    }
+    let val = |b: u8| -> Result<u32, String> {
+        match b {
+            b'A'..=b'Z' => Ok(u32::from(b - b'A')),
+            b'a'..=b'z' => Ok(u32::from(b - b'a') + 26),
+            b'0'..=b'9' => Ok(u32::from(b - b'0') + 52),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err(format!("Invalid Base64 character: '{}'", b as char)),
+        }
+    };
+    let mut out = Vec::with_capacity((cleaned.len() / 4) * 3);
+    for chunk in cleaned.as_chunks::<4>().0 {
+        let pad1 = chunk[2] == b'=';
+        let pad2 = chunk[3] == b'=';
+        if pad1 && !pad2 {
+            return Err("Invalid Base64 padding".to_string());
+        }
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        let c = if pad1 { 0 } else { val(chunk[2])? };
+        let d = if pad2 { 0 } else { val(chunk[3])? };
+        let triple = (a << 18) | (b << 12) | (c << 6) | d;
+        out.push(((triple >> 16) & 0xFF) as u8);
+        if !pad1 {
+            out.push(((triple >> 8) & 0xFF) as u8);
+        }
+        if !pad2 {
+            out.push((triple & 0xFF) as u8);
+        }
+    }
+    Ok(out)
+}
+
+fn fmt_num(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-6 {
+        format!("{:.0}", v.round())
+    } else {
+        let s = format!("{v:.4}");
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+/// Inline converter for `#hex` → `rgb(r, g, b)` and common units (`px`/`rem`, `km`/`mi`, `f`/`c`, `gb`/`mb`).
+pub fn convert_unit_or_color(trimmed: &str) -> Option<(String, String)> {
+    // Hex color -> rgb(r, g, b)
+    if let Some(hex) = trimmed.strip_prefix('#') {
+        let expanded = match hex.len() {
+            3 if hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                let mut s = String::with_capacity(6);
+                for ch in hex.chars() {
+                    s.push(ch);
+                    s.push(ch);
+                }
+                s
+            }
+            6 if hex.bytes().all(|b| b.is_ascii_hexdigit()) => hex.to_string(),
+            _ => String::new(),
+        };
+        if expanded.len() == 6 {
+            let r = u8::from_str_radix(&expanded[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&expanded[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&expanded[4..6], 16).ok()?;
+            let rgb = format!("rgb({r}, {g}, {b})");
+            return Some((
+                rgb.clone(),
+                format!("Color #{expanded} -> {rgb} · Press Enter to copy"),
+            ));
+        }
+    }
+
+    // Simple `<number> <unit>` or `<number><unit>` conversions
+    let lower = trimmed.to_lowercase();
+    let split_idx = lower.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))?;
+    if split_idx == 0 {
+        return None;
+    }
+    let num_str = lower[..split_idx].trim();
+    let unit = lower[split_idx..].trim();
+    let value: f64 = num_str.parse().ok()?;
+    if !value.is_finite() {
+        return None;
+    }
+
+    let (converted, target_unit, label) = match unit {
+        "px" => (value / 16.0, "rem", "px -> rem (16px base)"),
+        "rem" => (value * 16.0, "px", "rem -> px (16px base)"),
+        "km" => (value * 0.621_371, "mi", "km -> miles"),
+        "mi" | "mile" | "miles" => (value / 0.621_371, "km", "miles -> km"),
+        "f" => ((value - 32.0) * 5.0 / 9.0, "°C", "Fahrenheit -> Celsius"),
+        "c" => (value * 9.0 / 5.0 + 32.0, "°F", "Celsius -> Fahrenheit"),
+        "gb" => (value * 1024.0, "MB", "GB -> MB (1024 base)"),
+        "mb" => (value / 1024.0, "GB", "MB -> GB (1024 base)"),
+        _ => return None,
+    };
+
+    let out = format!("{} {target_unit}", fmt_num(converted));
+    Some((out, format!("{label} · Press Enter to copy")))
+}
+
+/// Returns built-in dev/utility entries when the query matches `uuid`, `now`/`ts`, `b64 <text>`,
+/// `b64d <text>`, unit/color conversions, or `hex`/`color`.
 pub fn match_dev_utilities(trimmed: &str) -> Option<Vec<AppEntry>> {
     let lower = trimmed.to_lowercase();
+
+    if let Some((result, subtitle)) = convert_unit_or_color(trimmed) {
+        return Some(vec![AppEntry {
+            id: format!("dev:conv:{trimmed}"),
+            name: result.clone(),
+            subtitle,
+            launch_target: result,
+            entry_type: "dev_copy".to_string(),
+            icon_png: None,
+        }]);
+    }
 
     if lower == "uuid" {
         let id = uuid::Uuid::new_v4().to_string();
@@ -126,6 +246,44 @@ pub fn match_dev_utilities(trimmed: &str) -> Option<Vec<AppEntry>> {
             entry_type: "dev_copy".to_string(),
             icon_png: None,
         }]);
+    }
+
+    if lower == "b64d" || lower.starts_with("b64d ") {
+        let raw = if trimmed.len() > 4 {
+            trimmed[5..].trim().to_string()
+        } else {
+            String::new()
+        };
+        if raw.is_empty() {
+            return Some(vec![AppEntry {
+                id: "dev:b64d:empty".to_string(),
+                name: "Decode Base64 text...".to_string(),
+                subtitle: "Type Base64 after 'b64d ' to decode inline".to_string(),
+                launch_target: String::new(),
+                entry_type: "dev_copy".to_string(),
+                icon_png: None,
+            }]);
+        }
+        return match decode_base64(&raw).and_then(|bytes| {
+            String::from_utf8(bytes).map_err(|_| "Decoded bytes are not valid UTF-8".to_string())
+        }) {
+            Ok(decoded) => Some(vec![AppEntry {
+                id: "dev:b64d:result".to_string(),
+                name: decoded.clone(),
+                subtitle: "Decoded Base64 · Press Enter to copy".to_string(),
+                launch_target: decoded,
+                entry_type: "dev_copy".to_string(),
+                icon_png: None,
+            }]),
+            Err(err) => Some(vec![AppEntry {
+                id: "dev:b64d:err".to_string(),
+                name: err,
+                subtitle: "Check Base64 input and try again".to_string(),
+                launch_target: String::new(),
+                entry_type: "dev_copy".to_string(),
+                icon_png: None,
+            }]),
+        };
     }
 
     if lower == "hex" || lower == "color" {

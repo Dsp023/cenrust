@@ -528,6 +528,7 @@ impl CenrustApp {
         let apps = Arc::new(RwLock::new(Vec::new()));
         let usage = UsageTracker::load();
         let clipboard = ClipboardHistory::default();
+        clipboard.set_paused(initial_settings.pause_clipboard_capture);
         clipboard.start_watcher();
         let bangs = load_or_create_bangs_config();
 
@@ -919,16 +920,18 @@ impl CenrustApp {
                 if entry.launch_target.is_empty() {
                     return;
                 }
-                if run_shell_command(&entry.launch_target).is_ok() {
-                    self.hide_main(ctx);
+                match run_shell_command(&entry.launch_target) {
+                    Ok(()) => self.hide_main(ctx),
+                    Err(err) => self.set_toast(true, format!("Command failed: {err}"), 5),
                 }
             }
             "web" => {
                 if entry.launch_target.is_empty() {
                     return;
                 }
-                if launch_detached(&entry.launch_target).is_ok() {
-                    self.hide_main(ctx);
+                match launch_detached(&entry.launch_target) {
+                    Ok(()) => self.hide_main(ctx),
+                    Err(err) => self.set_toast(true, format!("Failed to open URL: {err}"), 5),
                 }
             }
             "file" => {
@@ -950,33 +953,41 @@ impl CenrustApp {
                         Ok(None) => self.hide_main(ctx),
                         Err(err) => self.set_toast(true, err, 4),
                     }
-                } else if launch_detached(&entry.launch_target).is_ok() {
-                    self.hide_main(ctx);
+                } else {
+                    match launch_detached(&entry.launch_target) {
+                        Ok(()) => self.hide_main(ctx),
+                        Err(err) => self.set_toast(true, format!("Failed to open file: {err}"), 5),
+                    }
                 }
             }
             "file_search" => {
                 if entry.launch_target.is_empty() {
                     return;
                 }
-                if launch_detached(&entry.launch_target).is_ok() {
-                    self.hide_main(ctx);
+                match launch_detached(&entry.launch_target) {
+                    Ok(()) => self.hide_main(ctx),
+                    Err(err) => self.set_toast(true, format!("File search failed: {err}"), 5),
                 }
             }
-            "system_action" => {
-                if execute_system_action(&entry.launch_target).is_ok() {
+            "system_action" => match execute_system_action(&entry.launch_target) {
+                Ok(()) => {
                     self.usage.record_launch(&entry.launch_target);
                     self.hide_main(ctx);
                 }
-            }
+                Err(err) => self.set_toast(true, format!("Action failed: {err}"), 5),
+            },
             "system_action_confirm" => {
                 if self.confirm_action_id.as_deref() != Some(entry.id.as_str()) {
                     self.confirm_action_id = Some(entry.id.clone());
                     return;
                 }
                 self.confirm_action_id = None;
-                if execute_system_action(&entry.launch_target).is_ok() {
-                    self.usage.record_launch(&entry.launch_target);
-                    self.hide_main(ctx);
+                match execute_system_action(&entry.launch_target) {
+                    Ok(()) => {
+                        self.usage.record_launch(&entry.launch_target);
+                        self.hide_main(ctx);
+                    }
+                    Err(err) => self.set_toast(true, format!("Action failed: {err}"), 5),
                 }
             }
             "action" => {
@@ -986,14 +997,21 @@ impl CenrustApp {
                     self.hide_main(ctx);
                 } else if entry.launch_target == "settings" {
                     self.open_settings(ctx);
+                } else if entry.launch_target == "clear_clipboard" {
+                    self.clipboard.clear();
+                    self.set_toast(false, "Clipboard history cleared.".to_string(), 3);
+                    self.refresh_search(false);
                 }
             }
-            _ => {
-                if launch_detached(&entry.launch_target).is_ok() {
+            _ => match launch_detached(&entry.launch_target) {
+                Ok(()) => {
                     self.usage.record_launch(&entry.launch_target);
                     self.hide_main(ctx);
                 }
-            }
+                Err(err) => {
+                    self.set_toast(true, format!("Failed to launch {}: {err}", entry.name), 5);
+                }
+            },
         }
     }
 
@@ -1083,6 +1101,7 @@ impl CenrustApp {
         self.tray_autostart_item.set_checked(next.launch_at_startup);
 
         save_settings_to_disk(&next)?;
+        self.clipboard.set_paused(next.pause_clipboard_capture);
         self.settings = next;
         self.bangs = load_or_create_bangs_config();
         self.refresh_search(true);

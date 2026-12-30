@@ -378,7 +378,7 @@ pub fn render_settings_ui(
                                                     .selected_text(current_preset.label())
                                                     .width(150.0)
                                                     .show_ui(ui, |ui| {
-                                                        for preset in ThemePreset::ALL {
+                                                        for &preset in ThemePreset::ALL {
                                                             let is_sel = current_preset == preset;
                                                             if ui
                                                                 .selectable_label(
@@ -408,7 +408,7 @@ pub fn render_settings_ui(
                                             |ui| {
                                                 ui.horizontal(|ui| {
                                                     ui.spacing_mut().item_spacing.x = 4.0;
-                                                    for (name, hex) in ACCENT_PRESETS {
+                                                    for &(name, hex) in ACCENT_PRESETS {
                                                         if let Some(color) = parse_hex_color(hex) {
                                                             let selected = state
                                                                 .draft

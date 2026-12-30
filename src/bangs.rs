@@ -16,6 +16,8 @@ pub struct BangDef {
 pub struct BangsConfig {
     pub bangs: BTreeMap<String, BangDef>,
     pub aliases: BTreeMap<String, String>,
+    pub snippets: BTreeMap<String, String>,
+    pub pinned: Vec<String>,
 }
 
 impl Default for BangsConfig {
@@ -52,6 +54,8 @@ impl Default for BangsConfig {
         Self {
             bangs,
             aliases: BTreeMap::new(),
+            snippets: BTreeMap::new(),
+            pinned: Vec::new(),
         }
     }
 }
@@ -163,6 +167,27 @@ pub fn match_aliases(query_lower: &str, cfg: &BangsConfig) -> Vec<AppEntry> {
             launch_target: target.clone(),
             entry_type: "web".to_string(),
             icon_png: None,
+        })
+        .collect()
+}
+
+pub fn match_snippets(query_lower: &str, cfg: &BangsConfig) -> Vec<AppEntry> {
+    if query_lower.is_empty() {
+        return Vec::new();
+    }
+    cfg.snippets
+        .iter()
+        .filter(|(name, _)| name.to_lowercase().contains(query_lower))
+        .map(|(name, text)| {
+            let preview: String = text.lines().next().unwrap_or("").chars().take(60).collect();
+            AppEntry {
+                id: format!("snippet:{name}"),
+                name: name.clone(),
+                subtitle: format!("Snippet · {preview}"),
+                launch_target: text.clone(),
+                entry_type: "dev_copy".to_string(),
+                icon_png: None,
+            }
         })
         .collect()
 }

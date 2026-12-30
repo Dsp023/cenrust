@@ -1,4 +1,4 @@
-use crate::bangs::{BangsConfig, match_aliases, match_bang, url_encode};
+use crate::bangs::{BangsConfig, match_aliases, match_bang, match_snippets, url_encode};
 use crate::clipboard_history::ClipboardHistory;
 use crate::dev_utils::match_dev_utilities;
 use crate::files::search_files_sync;
@@ -461,9 +461,15 @@ pub fn search_items(
         }));
     }
 
-    // Custom quick-launch aliases from %AppData%\cenrust\config.toml
+    // Custom quick-launch aliases and snippets from %AppData%\cenrust\config.toml
     fixed_top.extend(
         match_aliases(&query_lower, bangs)
+            .into_iter()
+            .take(2)
+            .map(Arc::new),
+    );
+    fixed_top.extend(
+        match_snippets(&query_lower, bangs)
             .into_iter()
             .take(2)
             .map(Arc::new),
@@ -506,7 +512,14 @@ pub fn search_items(
             &query_lower,
         ) {
             let boost = usage_boost(usage.get_count(&entry.launch_target));
-            scored.push((base_score + boost, Arc::clone(entry)));
+            let pinned_boost = if bangs.pinned.iter().any(|p| {
+                p.eq_ignore_ascii_case(&entry.name) || p.eq_ignore_ascii_case(&entry.launch_target)
+            }) {
+                5000
+            } else {
+                0
+            };
+            scored.push((base_score + boost + pinned_boost, Arc::clone(entry)));
         }
     }
 
