@@ -604,11 +604,11 @@ where
         const FLUSH_BATCH: usize = 10;
         let mut updated_since_flush = 0usize;
 
-        for slot in &mut discovered {
-            if let Some(png) = get_or_extract_icon_png(&slot.launch_target) {
-                let mut updated = (**slot).clone();
+        for idx in 0..discovered.len() {
+            if let Some(png) = get_or_extract_icon_png(&discovered[idx].launch_target) {
+                let mut updated = (*discovered[idx]).clone();
                 updated.icon_png = Some(png);
-                *slot = Arc::new(updated);
+                discovered[idx] = Arc::new(updated);
                 updated_since_flush += 1;
 
                 if updated_since_flush >= FLUSH_BATCH {
