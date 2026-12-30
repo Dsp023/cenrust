@@ -338,11 +338,11 @@ pub fn resolve_theme_palette(preset: ThemePreset, custom_accent: Option<&str>) -
         ThemePreset::Frost => frost_palette(),
     };
 
-    if let Some(hex) = custom_accent {
-        if let Some(accent) = parse_hex_color(hex) {
-            p.accent = accent;
-            p.on_accent = contrast_text_on(accent);
-        }
+    if let Some(hex) = custom_accent
+        && let Some(accent) = parse_hex_color(hex)
+    {
+        p.accent = accent;
+        p.on_accent = contrast_text_on(accent);
     }
     p
 }
