@@ -497,7 +497,7 @@ struct CenrustApp {
     section_headers: Vec<(usize, &'static str)>,
     scroll_to_selected: bool,
     selected_index: usize,
-    file_search_gen: u64,
+    file_search_gen: Arc<AtomicU64>,
     file_search_started: Option<Instant>,
     confirm_action_id: Option<String>,
     context_menu: Option<ContextMenuState>,
@@ -587,7 +587,7 @@ impl CenrustApp {
             section_headers: Vec::new(),
             scroll_to_selected: false,
             selected_index: 0,
-            file_search_gen: 0,
+            file_search_gen: Arc::new(AtomicU64::new(0)),
             file_search_started: None,
             confirm_action_id: None,
             context_menu: None,
@@ -635,25 +635,35 @@ impl CenrustApp {
     }
 
     fn refresh_search(&mut self, preserve_selection: bool) {
-        self.file_search_gen = self.file_search_gen.wrapping_add(1);
+        let seq = self
+            .file_search_gen
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
         self.file_search_started = None;
 
         if let Some(file_query) = search::strip_file_prefix(self.query.trim())
             && !file_query.is_empty()
         {
-            let seq = self.file_search_gen;
             let fq = file_query.to_string();
             let extra = self.settings.extra_search_dirs.clone();
             let excl = self.settings.excluded_dirs.clone();
             let max = self.settings.max_results.clamp(3, 15);
             let tx = self.tx.clone();
             let ctx_slot = self.ctx_slot.clone();
+            let search_gen = self.file_search_gen.clone();
             self.file_search_started = Some(Instant::now());
             std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(120));
+                if search_gen.load(Ordering::Relaxed) != seq {
+                    return;
+                }
                 let results = files::search_files_sync(&fq, &extra, &excl, max)
                     .into_iter()
                     .map(Arc::new)
                     .collect();
+                if search_gen.load(Ordering::Relaxed) != seq {
+                    return;
+                }
                 let _ = tx.send(AppEvent::FileSearchDone { seq, results });
                 if let Ok(slot) = ctx_slot.lock()
                     && let Some(ref c) = *slot
@@ -1155,7 +1165,7 @@ impl CenrustApp {
                     }
                 }
                 AppEvent::FileSearchDone { seq, results } => {
-                    if seq == self.file_search_gen {
+                    if seq == self.file_search_gen.load(Ordering::Relaxed) {
                         self.file_search_started = None;
                         self.apply_results(results, false);
                     }

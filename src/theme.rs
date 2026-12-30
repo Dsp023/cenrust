@@ -82,13 +82,6 @@ impl RowDensity {
             RowDensity::Comfortable => 44.0,
         }
     }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            RowDensity::Compact => "Compact",
-            RowDensity::Comfortable => "Comfortable",
-        }
-    }
 }
 
 /// Built-in accent color presets (original CenRust palette).
@@ -488,7 +481,6 @@ pub fn apply_clean_visuals(ctx: &egui::Context, p: Palette, transparent_panels: 
         active_handle_opacity: 0.36,
         interact_background_opacity: 0.0,
         interact_handle_opacity: 0.50,
-        ..style.spacing.scroll
     };
     ctx.set_style(style);
 }
