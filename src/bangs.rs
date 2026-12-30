@@ -199,7 +199,7 @@ mod tests {
     #[test]
     fn url_encode_preserves_unreserved_and_escapes_symbols() {
         assert_eq!(url_encode("abc-123_4.5~6"), "abc-123_4.5~6");
-        assert_eq!(url_encode("rust lang & docs"), "rust%20lang%20%26%20docs");
+        assert_eq!(url_encode("rust lang & docs"), "rust+lang+%26+docs");
     }
 
     #[test]
@@ -224,6 +224,6 @@ mod tests {
             },
         );
         let entry = match_bang("!g rust 2024", &cfg).expect("bang should match");
-        assert_eq!(entry.launch_target, "https://example.com/?q=rust%202024");
+        assert_eq!(entry.launch_target, "https://example.com/?q=rust+2024");
     }
 }

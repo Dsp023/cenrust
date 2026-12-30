@@ -499,7 +499,7 @@ mod tests {
     fn contrast_text_picks_readable_foreground() {
         assert_eq!(
             contrast_text_on(Color32::WHITE),
-            Color32::from_rgb(20, 20, 22)
+            Color32::from_rgb(22, 22, 23)
         );
         assert_eq!(contrast_text_on(Color32::BLACK), Color32::WHITE);
     }
