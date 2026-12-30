@@ -218,7 +218,10 @@ mod tests {
         let mut cfg = BangsConfig::default();
         cfg.bangs.insert(
             "g".to_string(),
-            "https://example.com/?q={query}".to_string(),
+            BangDef {
+                name: "Example".to_string(),
+                url: "https://example.com/?q={query}".to_string(),
+            },
         );
         let entry = match_bang("!g rust 2024", &cfg).expect("bang should match");
         assert_eq!(entry.launch_target, "https://example.com/?q=rust%202024");
