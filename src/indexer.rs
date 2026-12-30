@@ -518,7 +518,9 @@ fn scan_registry_app_paths(entries: &mut Vec<AppEntry>, seen_names: &mut HashSet
             }
 
             let u16_slice: Vec<u16> = data_buf
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
                 .collect();
             let raw_path = String::from_utf16_lossy(&u16_slice)

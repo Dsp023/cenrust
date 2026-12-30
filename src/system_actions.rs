@@ -101,7 +101,7 @@ pub const BUILTIN_ACTIONS: &[BuiltinAction] = &[
 ];
 
 impl BuiltinAction {
-    pub fn to_app_entry(&self) -> AppEntry {
+    pub fn to_app_entry(self) -> AppEntry {
         AppEntry {
             id: self.id.to_string(),
             name: self.name.to_string(),

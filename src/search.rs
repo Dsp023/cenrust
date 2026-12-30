@@ -77,7 +77,7 @@ fn builtin_alias_bonus(name_lower: &str, query_lower: &str) -> i64 {
 
     for (target, keys) in aliases {
         if name_lower == *target {
-            if keys.iter().any(|k| *k == query_lower) {
+            if keys.contains(&query_lower) {
                 return 2500;
             }
             if query_lower.len() >= 2 && keys.iter().any(|k| k.starts_with(query_lower)) {

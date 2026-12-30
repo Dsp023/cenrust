@@ -3,7 +3,9 @@ use crate::files::{browse_for_exe, resolve_rustyfiles_exe};
 use crate::icons::count_cached_icons;
 use crate::indexer::AppEntry;
 use crate::settings::{CenrustSettings, FileManager, config_dir, local_cache_dir};
-use crate::theme::{Appearance, resolve_palette};
+use crate::theme::{
+    ACCENT_PRESETS, Palette, RowDensity, ThemePreset, parse_hex_color, resolve_theme_palette,
+};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Margin, RichText, Stroke, Vec2};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,47 +45,21 @@ struct SettingsPalette {
 }
 
 impl SettingsPalette {
-    fn dark() -> Self {
+    fn from_palette(p: Palette) -> Self {
         Self {
-            is_dark: true,
-            bg: Color32::from_rgb(0x16, 0x16, 0x17),
-            sidebar: Color32::from_rgb(0x1D, 0x1D, 0x1F),
-            card: Color32::from_rgb(0x20, 0x20, 0x23),
-            text: Color32::from_rgb(0xED, 0xED, 0xEE),
-            muted: Color32::from_rgb(0x98, 0x98, 0x9D),
-            line: Color32::from_rgb(0x2E, 0x2E, 0x32),
-            selected: Color32::from_rgb(0x33, 0x33, 0x37),
-            switch_off: Color32::from_rgb(0x48, 0x48, 0x4D),
-            orange: Color32::from_rgb(0xFF, 0x8A, 0x3D),
-            on_orange: Color32::from_rgb(0x1A, 0x0F, 0x08),
-            danger: Color32::from_rgb(0xF8, 0x71, 0x71),
-            ok: Color32::from_rgb(0x86, 0xEF, 0xAC),
-        }
-    }
-
-    fn light() -> Self {
-        Self {
-            is_dark: false,
-            bg: Color32::from_rgb(0xF4, 0xF4, 0xF5),
-            sidebar: Color32::from_rgb(0xEA, 0xEA, 0xEC),
-            card: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-            text: Color32::from_rgb(0x18, 0x18, 0x1A),
-            muted: Color32::from_rgb(0x66, 0x66, 0x6B),
-            line: Color32::from_rgb(0xE8, 0xE8, 0xEA),
-            selected: Color32::from_rgb(0xE0, 0xE0, 0xE3),
-            switch_off: Color32::from_rgb(0xC4, 0xC4, 0xC9),
-            orange: Color32::from_rgb(0xB8, 0x47, 0x00),
-            on_orange: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-            danger: Color32::from_rgb(0xDC, 0x26, 0x26),
-            ok: Color32::from_rgb(0x15, 0x80, 0x3D),
-        }
-    }
-
-    fn for_appearance(appearance: Appearance) -> Self {
-        if resolve_palette(appearance).is_dark {
-            Self::dark()
-        } else {
-            Self::light()
+            is_dark: p.is_dark,
+            bg: p.settings_bg,
+            sidebar: p.settings_sidebar,
+            card: p.settings_card,
+            text: p.text_primary,
+            muted: p.text_muted,
+            line: p.line,
+            selected: p.settings_selected,
+            switch_off: p.settings_switch_off,
+            orange: p.accent,
+            on_orange: p.on_accent,
+            danger: p.danger,
+            ok: p.ok,
         }
     }
 }
@@ -93,6 +69,7 @@ pub struct SettingsViewState {
     pub draft: CenrustSettings,
     pub new_extra_dir: String,
     pub new_excluded_dir: String,
+    pub custom_accent_input: String,
     pub status_msg: Option<(bool, String)>,
     pub app_count: usize,
     pub icon_count: usize,
@@ -104,11 +81,13 @@ pub struct SettingsViewState {
 impl SettingsViewState {
     pub fn new(initial: CenrustSettings) -> Self {
         let rf_input = initial.rustyfiles_path.clone().unwrap_or_default();
+        let accent_input = initial.custom_accent_hex.clone().unwrap_or_default();
         Self {
             tab: SettingsTab::General,
             draft: initial,
             new_extra_dir: String::new(),
             new_excluded_dir: String::new(),
+            custom_accent_input: accent_input,
             status_msg: None,
             app_count: 0,
             icon_count: count_cached_icons(),
@@ -297,7 +276,11 @@ pub fn render_settings_ui(
 ) -> Vec<SettingsAction> {
     let mut actions = Vec::new();
 
-    let sp = SettingsPalette::for_appearance(state.draft.appearance);
+    let resolved_palette = resolve_theme_palette(
+        state.draft.effective_theme_preset(),
+        state.draft.custom_accent_hex.as_deref(),
+    );
+    let sp = SettingsPalette::from_palette(resolved_palette);
 
     // Sidebar (190px wide, padding 20 top/bottom, 10 sides)
     egui::SidePanel::left("settings_sidebar")
@@ -383,12 +366,124 @@ pub fn render_settings_ui(
                                     ui.add_space(18.0);
 
                                     group(ui, sp, "Appearance", |ui| {
+                                        let current_preset = state.draft.effective_theme_preset();
                                         card_row(
                                             ui,
                                             sp,
-                                            "Theme",
-                                            "Light, Dark, or follow Windows",
-                                            false,
+                                            "Theme preset",
+                                            current_preset.description(),
+                                            true,
+                                            |ui| {
+                                                egui::ComboBox::from_id_salt("cenrust_theme_preset")
+                                                    .selected_text(current_preset.label())
+                                                    .width(150.0)
+                                                    .show_ui(ui, |ui| {
+                                                        for preset in ThemePreset::ALL {
+                                                            let is_sel = current_preset == preset;
+                                                            if ui
+                                                                .selectable_label(
+                                                                    is_sel,
+                                                                    preset.label(),
+                                                                )
+                                                                .clicked()
+                                                                && !is_sel
+                                                            {
+                                                                state.draft.theme_preset =
+                                                                    Some(preset);
+                                                                actions.push(SettingsAction::Save(
+                                                                    state.draft.clone(),
+                                                                ));
+                                                            }
+                                                        }
+                                                    });
+                                            },
+                                        );
+
+                                        card_row(
+                                            ui,
+                                            sp,
+                                            "Accent color",
+                                            "Preset swatch or custom #RRGGBB hex",
+                                            true,
+                                            |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                                    for (name, hex) in ACCENT_PRESETS {
+                                                        if let Some(color) = parse_hex_color(hex) {
+                                                            let selected = state
+                                                                .draft
+                                                                .custom_accent_hex
+                                                                .as_deref()
+                                                                .is_some_and(|h| {
+                                                                    h.eq_ignore_ascii_case(hex)
+                                                                });
+                                                            let (rect, resp) = ui
+                                                                .allocate_exact_size(
+                                                                    Vec2::splat(16.0),
+                                                                    egui::Sense::click(),
+                                                                );
+                                                            ui.painter().circle_filled(
+                                                                rect.center(),
+                                                                7.0,
+                                                                color,
+                                                            );
+                                                            if selected {
+                                                                ui.painter().circle_stroke(
+                                                                    rect.center(),
+                                                                    8.0,
+                                                                    Stroke::new(1.5, sp.text),
+                                                                );
+                                                            }
+                                                            if resp.on_hover_text(name).clicked() {
+                                                                state.custom_accent_input =
+                                                                    hex.to_string();
+                                                                state.draft.custom_accent_hex =
+                                                                    Some(hex.to_string());
+                                                                actions.push(SettingsAction::Save(
+                                                                    state.draft.clone(),
+                                                                ));
+                                                            }
+                                                        }
+                                                    }
+                                                    ui.add_space(4.0);
+                                                    let resp = ui.add(
+                                                        egui::TextEdit::singleline(
+                                                            &mut state.custom_accent_input,
+                                                        )
+                                                        .hint_text("#FF8A3D")
+                                                        .desired_width(68.0)
+                                                        .font(FontId::monospace(11.5)),
+                                                    );
+                                                    if resp.changed() {
+                                                        let t = state.custom_accent_input.trim();
+                                                        if t.is_empty() {
+                                                            state.draft.custom_accent_hex = None;
+                                                            actions.push(SettingsAction::Save(
+                                                                state.draft.clone(),
+                                                            ));
+                                                        } else if parse_hex_color(t).is_some() {
+                                                            let norm = if t.starts_with('#') {
+                                                                t.to_uppercase()
+                                                            } else {
+                                                                format!("#{}", t.to_uppercase())
+                                                            };
+                                                            state.draft.custom_accent_hex =
+                                                                Some(norm);
+                                                            actions.push(SettingsAction::Save(
+                                                                state.draft.clone(),
+                                                            ));
+                                                        }
+                                                    }
+                                                });
+                                            },
+                                        );
+
+                                        card_row(
+                                            ui,
+                                            sp,
+                                            "Row density",
+                                            "Compact (38px) or Comfortable (44px)",
+                                            true,
                                             |ui| {
                                                 egui::Frame::new()
                                                     .fill(sp.bg)
@@ -398,17 +493,20 @@ pub fn render_settings_ui(
                                                     .show(ui, |ui| {
                                                         ui.horizontal(|ui| {
                                                             ui.spacing_mut().item_spacing.x = 2.0;
-                                                            for (mode, label) in [
-                                                                (Appearance::System, "System"),
-                                                                (Appearance::Dark, "Dark"),
-                                                                (Appearance::Light, "Light"),
+                                                            for (density, label) in [
+                                                                (RowDensity::Compact, "Compact"),
+                                                                (
+                                                                    RowDensity::Comfortable,
+                                                                    "Comfortable",
+                                                                ),
                                                             ] {
                                                                 let selected =
-                                                                    state.draft.appearance == mode;
+                                                                    state.draft.row_density
+                                                                        == density;
                                                                 let btn = egui::Button::new(
                                                                     RichText::new(label)
                                                                         .color(sp.text)
-                                                                        .size(12.5),
+                                                                        .size(12.0),
                                                                 )
                                                                 .fill(if selected {
                                                                     sp.selected
@@ -417,11 +515,12 @@ pub fn render_settings_ui(
                                                                 })
                                                                 .stroke(Stroke::NONE)
                                                                 .corner_radius(CornerRadius::same(5))
-                                                                .min_size(Vec2::new(62.0, 26.0));
+                                                                .min_size(Vec2::new(78.0, 24.0));
                                                                 if ui.add(btn).clicked()
                                                                     && !selected
                                                                 {
-                                                                    state.draft.appearance = mode;
+                                                                    state.draft.row_density =
+                                                                        density;
                                                                     actions.push(
                                                                         SettingsAction::Save(
                                                                             state.draft.clone(),
@@ -431,6 +530,132 @@ pub fn render_settings_ui(
                                                             }
                                                         });
                                                     });
+                                            },
+                                        );
+
+                                        card_row(
+                                            ui,
+                                            sp,
+                                            "Window width",
+                                            "Launcher width in pixels (520–820)",
+                                            true,
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{}px",
+                                                        state.draft.window_width
+                                                    ))
+                                                    .color(sp.text)
+                                                    .monospace()
+                                                    .size(12.5),
+                                                );
+                                                ui.add_space(8.0);
+                                                ui.scope(|ui| {
+                                                    ui.visuals_mut().selection.bg_fill = sp.orange;
+                                                    ui.visuals_mut().widgets.inactive.bg_fill =
+                                                        sp.switch_off;
+                                                    let s_resp = ui.add(
+                                                        egui::Slider::new(
+                                                            &mut state.draft.window_width,
+                                                            520..=820,
+                                                        )
+                                                        .trailing_fill(true)
+                                                        .show_value(false),
+                                                    );
+                                                    if s_resp.drag_stopped()
+                                                        || (s_resp.changed()
+                                                            && !ctx.input(|i| i.pointer.any_down()))
+                                                    {
+                                                        actions.push(SettingsAction::Save(
+                                                            state.draft.clone(),
+                                                        ));
+                                                    }
+                                                });
+                                            },
+                                        );
+
+                                        card_row(
+                                            ui,
+                                            sp,
+                                            "Corner radius",
+                                            "Outer card rounding (0–16px)",
+                                            true,
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{}px",
+                                                        state.draft.corner_radius
+                                                    ))
+                                                    .color(sp.text)
+                                                    .monospace()
+                                                    .size(12.5),
+                                                );
+                                                ui.add_space(8.0);
+                                                ui.scope(|ui| {
+                                                    ui.visuals_mut().selection.bg_fill = sp.orange;
+                                                    ui.visuals_mut().widgets.inactive.bg_fill =
+                                                        sp.switch_off;
+                                                    let s_resp = ui.add(
+                                                        egui::Slider::new(
+                                                            &mut state.draft.corner_radius,
+                                                            0..=16,
+                                                        )
+                                                        .trailing_fill(true)
+                                                        .show_value(false),
+                                                    );
+                                                    if s_resp.drag_stopped()
+                                                        || (s_resp.changed()
+                                                            && !ctx.input(|i| i.pointer.any_down()))
+                                                    {
+                                                        actions.push(SettingsAction::Save(
+                                                            state.draft.clone(),
+                                                        ));
+                                                    }
+                                                });
+                                            },
+                                        );
+
+                                        card_row(
+                                            ui,
+                                            sp,
+                                            "Footer keybind hints",
+                                            "Show ↵ Launch · Right-click Options · Esc Hide",
+                                            true,
+                                            |ui| {
+                                                if switch(
+                                                    ui,
+                                                    &mut state.draft.show_footer_hints,
+                                                    sp.orange,
+                                                    sp.switch_off,
+                                                )
+                                                .changed()
+                                                {
+                                                    actions.push(SettingsAction::Save(
+                                                        state.draft.clone(),
+                                                    ));
+                                                }
+                                            },
+                                        );
+
+                                        card_row(
+                                            ui,
+                                            sp,
+                                            "Row action badges",
+                                            "Show right-aligned Ctrl K badge on selected row",
+                                            false,
+                                            |ui| {
+                                                if switch(
+                                                    ui,
+                                                    &mut state.draft.show_row_badges,
+                                                    sp.orange,
+                                                    sp.switch_off,
+                                                )
+                                                .changed()
+                                                {
+                                                    actions.push(SettingsAction::Save(
+                                                        state.draft.clone(),
+                                                    ));
+                                                }
                                             },
                                         );
                                     });
@@ -468,6 +693,50 @@ pub fn render_settings_ui(
                                                 if switch(
                                                     ui,
                                                     &mut state.draft.hide_on_blur,
+                                                    sp.orange,
+                                                    sp.switch_off,
+                                                )
+                                                .changed()
+                                                {
+                                                    actions.push(SettingsAction::Save(
+                                                        state.draft.clone(),
+                                                    ));
+                                                }
+                                            },
+                                        );
+
+                                        card_row(
+                                            ui,
+                                            sp,
+                                            "Clear query on hide",
+                                            "Reset search text every time the launcher dismisses",
+                                            true,
+                                            |ui| {
+                                                if switch(
+                                                    ui,
+                                                    &mut state.draft.clear_query_on_hide,
+                                                    sp.orange,
+                                                    sp.switch_off,
+                                                )
+                                                .changed()
+                                                {
+                                                    actions.push(SettingsAction::Save(
+                                                        state.draft.clone(),
+                                                    ));
+                                                }
+                                            },
+                                        );
+
+                                        card_row(
+                                            ui,
+                                            sp,
+                                            "Pause clipboard capture",
+                                            "Temporarily stop recording copied text history",
+                                            true,
+                                            |ui| {
+                                                if switch(
+                                                    ui,
+                                                    &mut state.draft.pause_clipboard_capture,
                                                     sp.orange,
                                                     sp.switch_off,
                                                 )
@@ -642,16 +911,15 @@ pub fn render_settings_ui(
                                                         ui.add_space(6.0);
                                                         if secondary_button(ui, sp, "Browse")
                                                             .clicked()
+                                                            && let Some(picked) = browse_for_exe()
                                                         {
-                                                            if let Some(picked) = browse_for_exe() {
-                                                                state.rustyfiles_path_input =
-                                                                    picked.clone();
-                                                                state.draft.rustyfiles_path =
-                                                                    Some(picked);
-                                                                actions.push(SettingsAction::Save(
-                                                                    state.draft.clone(),
-                                                                ));
-                                                            }
+                                                            state.rustyfiles_path_input =
+                                                                picked.clone();
+                                                            state.draft.rustyfiles_path =
+                                                                Some(picked);
+                                                            actions.push(SettingsAction::Save(
+                                                                state.draft.clone(),
+                                                            ));
                                                         }
                                                     });
                                                 },

@@ -51,7 +51,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use system_actions::execute_system_action;
-use theme::{Palette, apply_clean_visuals, install_windows_fonts, resolve_palette};
+use theme::{Palette, apply_clean_visuals, install_windows_fonts, resolve_theme_palette};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{
     Icon as TrayIconImage, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
@@ -61,7 +61,7 @@ use window_switcher::focus_window;
 
 const WINDOW_WIDTH: f32 = 640.0;
 const SEARCH_ROW_HEIGHT: f32 = 58.0; // 8px inset + 50px field
-const ROW_HEIGHT: f32 = 44.0;
+const FOOTER_HEIGHT: f32 = 26.0;
 const LIST_PAD_Y: f32 = 8.0;
 const TOAST_HEIGHT: f32 = 24.0;
 const EMPTY_HEADER_HEIGHT: f32 = 26.0;
@@ -316,10 +316,10 @@ mod win_native {
         }
         let fx = ((left - work.left) as f32 / work_w).clamp(0.0, 1.0);
         let fy = ((top - work.top) as f32 / work_h).clamp(0.0, 1.0);
-        if let Some(dir) = config_dir() {
-            if std::fs::create_dir_all(&dir).is_ok() {
-                let _ = std::fs::write(dir.join("position.txt"), format!("{fx:.6},{fy:.6}"));
-            }
+        if let Some(dir) = config_dir()
+            && std::fs::create_dir_all(&dir).is_ok()
+        {
+            let _ = std::fs::write(dir.join("position.txt"), format!("{fx:.6},{fy:.6}"));
         }
     }
 
@@ -536,7 +536,10 @@ impl CenrustApp {
         }
 
         install_windows_fonts(&cc.egui_ctx);
-        let p = resolve_palette(initial_settings.appearance);
+        let p = resolve_theme_palette(
+            initial_settings.effective_theme_preset(),
+            initial_settings.custom_accent_hex.as_deref(),
+        );
         apply_clean_visuals(&cc.egui_ctx, p, true);
 
         let notify_tx = tx.clone();
@@ -601,32 +604,32 @@ impl CenrustApp {
     }
 
     fn sync_hwnd_and_vibrancy(&mut self, frame: &eframe::Frame, ctx: &egui::Context, p: Palette) {
-        if let Ok(wh) = frame.window_handle() {
-            if let RawWindowHandle::Win32(win32) = wh.as_raw() {
-                let raw_hwnd = win32.hwnd.get();
-                if self.main_hwnd.is_none() {
-                    self.main_hwnd = Some(raw_hwnd);
-                    self.shared_hwnd.store(raw_hwnd, Ordering::SeqCst);
-                    self.opened_at = Instant::now();
-                    if self.start_hidden {
-                        self.start_hidden = false;
-                        self.visible = false;
-                        win_native::hide_hwnd(raw_hwnd);
-                    } else {
-                        win_native::show_and_center_hwnd(
-                            raw_hwnd,
-                            WINDOW_WIDTH,
-                            ctx.pixels_per_point(),
-                        );
-                    }
-                }
-
-                if self.last_is_dark != Some(p.is_dark) {
-                    win_native::apply_dwm_chrome(raw_hwnd, p.is_dark);
-                    apply_clean_visuals(ctx, p, true);
-                    self.last_is_dark = Some(p.is_dark);
+        if let Ok(wh) = frame.window_handle()
+            && let RawWindowHandle::Win32(win32) = wh.as_raw()
+        {
+            let raw_hwnd = win32.hwnd.get();
+            if self.main_hwnd.is_none() {
+                self.main_hwnd = Some(raw_hwnd);
+                self.shared_hwnd.store(raw_hwnd, Ordering::SeqCst);
+                self.opened_at = Instant::now();
+                if self.start_hidden {
+                    self.start_hidden = false;
+                    self.visible = false;
+                    win_native::hide_hwnd(raw_hwnd);
+                } else {
+                    win_native::show_and_center_hwnd(
+                        raw_hwnd,
+                        f32::from(self.settings.window_width),
+                        ctx.pixels_per_point(),
+                    );
                 }
             }
+
+            if self.last_is_dark != Some(p.is_dark) {
+                win_native::apply_dwm_chrome(raw_hwnd, p.is_dark);
+                self.last_is_dark = Some(p.is_dark);
+            }
+            apply_clean_visuals(ctx, p, true);
         }
     }
 
@@ -634,30 +637,30 @@ impl CenrustApp {
         self.file_search_gen = self.file_search_gen.wrapping_add(1);
         self.file_search_started = None;
 
-        if let Some(file_query) = search::strip_file_prefix(self.query.trim()) {
-            if !file_query.is_empty() {
-                let seq = self.file_search_gen;
-                let fq = file_query.to_string();
-                let extra = self.settings.extra_search_dirs.clone();
-                let excl = self.settings.excluded_dirs.clone();
-                let max = self.settings.max_results.clamp(3, 15);
-                let tx = self.tx.clone();
-                let ctx_slot = self.ctx_slot.clone();
-                self.file_search_started = Some(Instant::now());
-                std::thread::spawn(move || {
-                    let results = files::search_files_sync(&fq, &extra, &excl, max)
-                        .into_iter()
-                        .map(Arc::new)
-                        .collect();
-                    let _ = tx.send(AppEvent::FileSearchDone { seq, results });
-                    if let Ok(slot) = ctx_slot.lock() {
-                        if let Some(ref c) = *slot {
-                            c.request_repaint();
-                        }
-                    }
-                });
-                return;
-            }
+        if let Some(file_query) = search::strip_file_prefix(self.query.trim())
+            && !file_query.is_empty()
+        {
+            let seq = self.file_search_gen;
+            let fq = file_query.to_string();
+            let extra = self.settings.extra_search_dirs.clone();
+            let excl = self.settings.excluded_dirs.clone();
+            let max = self.settings.max_results.clamp(3, 15);
+            let tx = self.tx.clone();
+            let ctx_slot = self.ctx_slot.clone();
+            self.file_search_started = Some(Instant::now());
+            std::thread::spawn(move || {
+                let results = files::search_files_sync(&fq, &extra, &excl, max)
+                    .into_iter()
+                    .map(Arc::new)
+                    .collect();
+                let _ = tx.send(AppEvent::FileSearchDone { seq, results });
+                if let Ok(slot) = ctx_slot.lock()
+                    && let Some(ref c) = *slot
+                {
+                    c.request_repaint();
+                }
+            });
+            return;
         }
 
         let snapshot = self.apps.read().map(|g| g.clone()).unwrap_or_default();
@@ -750,7 +753,11 @@ impl CenrustApp {
         self.resize_for_results(ctx);
 
         if let Some(hwnd) = self.main_hwnd {
-            win_native::show_and_center_hwnd(hwnd, WINDOW_WIDTH, ctx.pixels_per_point());
+            win_native::show_and_center_hwnd(
+                hwnd,
+                f32::from(self.settings.window_width),
+                ctx.pixels_per_point(),
+            );
         } else {
             ctx.send_viewport_cmd(ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -763,6 +770,10 @@ impl CenrustApp {
         self.confirm_action_id = None;
         self.context_menu = None;
         self.was_focused = false;
+        if self.settings.clear_query_on_hide && !self.query.is_empty() {
+            self.query.clear();
+            self.refresh_search(false);
+        }
         if let Some(hwnd) = self.main_hwnd {
             if self.settings_open.load(Ordering::SeqCst) {
                 win_native::park_hwnd(hwnd);
@@ -828,26 +839,30 @@ impl CenrustApp {
         } else {
             0.0
         };
+        let row_h = self.settings.row_density.row_height();
+        let footer_h = if self.settings.show_footer_hints {
+            FOOTER_HEIGHT
+        } else {
+            0.0
+        };
+        let win_w = f32::from(self.settings.window_width);
         let headers_h = (self.section_headers.len() as f32) * SECTION_LABEL_HEIGHT;
         let list_h = if count == 0 {
             LIST_PAD_Y
         } else {
-            (count as f32) * ROW_HEIGHT + headers_h + LIST_PAD_Y * 2.0
+            (count as f32) * row_h + headers_h + LIST_PAD_Y * 2.0
         };
         let min_for_menu = match &self.context_menu {
             Some(menu) if menu.anchor_bottom_right => MENU_HEIGHT + 24.0,
             Some(menu) => (menu.pos.y + MENU_HEIGHT + 12.0).max(MENU_HEIGHT + 24.0),
             None => 0.0,
         };
-        let target_h = (SEARCH_ROW_HEIGHT + list_h + toast_h + empty_h)
+        let target_h = (SEARCH_ROW_HEIGHT + list_h + toast_h + empty_h + footer_h)
             .min(MAX_VISIBLE_HEIGHT)
             .max(min_for_menu);
         if (self.last_height - target_h).abs() > 0.5 {
             self.last_height = target_h;
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(
-                WINDOW_WIDTH,
-                target_h,
-            )));
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(win_w, target_h)));
         }
     }
 
@@ -1075,10 +1090,10 @@ impl CenrustApp {
     }
 
     fn drain_events(&mut self, ctx: &egui::Context) {
-        if let Some((_, _, expires)) = self.toast {
-            if Instant::now() >= expires {
-                self.toast = None;
-            }
+        if let Some((_, _, expires)) = self.toast
+            && Instant::now() >= expires
+        {
+            self.toast = None;
         }
 
         while let Ok(ev) = self.rx.try_recv() {
@@ -1306,11 +1321,11 @@ impl CenrustApp {
         let mut close_menu = false;
         let mut selected = menu.selected.min(items.len().saturating_sub(1));
 
-        if menu.pending_confirm {
-            if let Some((id, _, _, true)) = items.get(selected) {
-                chosen = Some(*id);
-                close_menu = true;
-            }
+        if menu.pending_confirm
+            && let Some((id, _, _, true)) = items.get(selected)
+        {
+            chosen = Some(*id);
+            close_menu = true;
         }
 
         egui::Area::new(Id::new("cenrust-context-menu"))
@@ -1399,12 +1414,11 @@ impl CenrustApp {
         }
 
         // Close when clicking outside the menu.
-        if ctx.input(|i| i.pointer.any_pressed()) {
-            if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
-                if !menu_rect.contains(pos) {
-                    close_menu = true;
-                }
-            }
+        if ctx.input(|i| i.pointer.any_pressed())
+            && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
+            && !menu_rect.contains(pos)
+        {
+            close_menu = true;
         }
 
         if let Some(action) = chosen {
@@ -1499,7 +1513,10 @@ impl eframe::App for CenrustApp {
             *slot = Some(ctx.clone());
         }
 
-        let p = resolve_palette(self.settings.appearance);
+        let p = resolve_theme_palette(
+            self.settings.effective_theme_preset(),
+            self.settings.custom_accent_hex.as_deref(),
+        );
         self.sync_hwnd_and_vibrancy(frame, ctx, p);
         self.drain_events(ctx);
         self.draw_settings_viewport(ctx);
@@ -1638,7 +1655,7 @@ impl eframe::App for CenrustApp {
                 let painter = ui.painter().clone();
 
                 // Flat outer shell (G dark / H light)
-                let cr = CornerRadius::same(8);
+                let cr = CornerRadius::same(self.settings.corner_radius);
                 painter.rect_filled(full_rect, cr, p.bg);
                 painter.rect_stroke(
                     full_rect,
@@ -1674,18 +1691,17 @@ impl eframe::App for CenrustApp {
                         let resp = ui.add(edit);
                         if self.need_focus_input {
                             resp.request_focus();
-                            if self.select_all_on_focus {
-                                if let Some(mut state) = egui::TextEdit::load_state(ctx, input_id) {
-                                    let ccursor =
-                                        egui::text::CCursor::new(self.query.chars().count());
-                                    state.cursor.set_char_range(Some(
-                                        egui::text::CCursorRange::two(
-                                            egui::text::CCursor::new(0),
-                                            ccursor,
-                                        ),
-                                    ));
-                                    state.store(ctx, input_id);
-                                }
+                            if self.select_all_on_focus
+                                && let Some(mut state) = egui::TextEdit::load_state(ctx, input_id)
+                            {
+                                let ccursor = egui::text::CCursor::new(self.query.chars().count());
+                                state
+                                    .cursor
+                                    .set_char_range(Some(egui::text::CCursorRange::two(
+                                        egui::text::CCursor::new(0),
+                                        ccursor,
+                                    )));
+                                state.store(ctx, input_id);
                             }
                             self.need_focus_input = false;
                         }
@@ -1743,9 +1759,17 @@ impl eframe::App for CenrustApp {
 
                 // Result rows (44px tall, 8px side inset, 6px radius)
                 if !self.results.is_empty() {
+                    let footer_h = if self.settings.show_footer_hints {
+                        FOOTER_HEIGHT
+                    } else {
+                        0.0
+                    };
                     let list_rect = Rect::from_min_max(
                         Pos2::new(full_rect.left() + 8.0, cursor_y + LIST_PAD_Y),
-                        Pos2::new(full_rect.right() - 8.0, full_rect.bottom() - LIST_PAD_Y),
+                        Pos2::new(
+                            full_rect.right() - 8.0,
+                            full_rect.bottom() - LIST_PAD_Y - footer_h,
+                        ),
                     );
 
                     let mut clicked_index: Option<usize> = None;
@@ -1768,29 +1792,28 @@ impl eframe::App for CenrustApp {
                                 let mut selected_index = self.selected_index;
                                 let mut confirm_action_id = self.confirm_action_id.take();
                                 let trimmed_query = self.query.trim();
+                                let row_h = self.settings.row_density.row_height();
+                                let show_row_badges = self.settings.show_row_badges;
 
                                 for (idx, entry) in results.iter().enumerate() {
-                                    if let Some(&(hdr_idx, label)) = headers.get(header_cursor) {
-                                        if hdr_idx == idx {
-                                            let (hdr_rect, _) = ui.allocate_exact_size(
-                                                Vec2::new(
-                                                    ui.available_width(),
-                                                    SECTION_LABEL_HEIGHT,
-                                                ),
-                                                egui::Sense::hover(),
-                                            );
-                                            ui.painter().text(
-                                                Pos2::new(
-                                                    hdr_rect.left() + 10.0,
-                                                    hdr_rect.center().y + 2.0,
-                                                ),
-                                                Align2::LEFT_CENTER,
-                                                label,
-                                                FontId::proportional(12.0),
-                                                p.text_muted,
-                                            );
-                                            header_cursor += 1;
-                                        }
+                                    if let Some(&(hdr_idx, label)) = headers.get(header_cursor)
+                                        && hdr_idx == idx
+                                    {
+                                        let (hdr_rect, _) = ui.allocate_exact_size(
+                                            Vec2::new(ui.available_width(), SECTION_LABEL_HEIGHT),
+                                            egui::Sense::hover(),
+                                        );
+                                        ui.painter().text(
+                                            Pos2::new(
+                                                hdr_rect.left() + 10.0,
+                                                hdr_rect.center().y + 2.0,
+                                            ),
+                                            Align2::LEFT_CENTER,
+                                            label,
+                                            FontId::proportional(12.0),
+                                            p.text_muted,
+                                        );
+                                        header_cursor += 1;
                                     }
 
                                     let is_selected = idx == selected_index;
@@ -1798,7 +1821,7 @@ impl eframe::App for CenrustApp {
                                         confirm_action_id.as_deref() == Some(entry.id.as_str());
 
                                     let (row_rect, resp) = ui.allocate_exact_size(
-                                        Vec2::new(ui.available_width(), ROW_HEIGHT),
+                                        Vec2::new(ui.available_width(), row_h),
                                         egui::Sense::click(),
                                     );
                                     if is_selected && scroll_selected {
@@ -1883,7 +1906,8 @@ impl eframe::App for CenrustApp {
                                     } else {
                                         FontId::proportional(15.0)
                                     };
-                                    let hint_w = if is_selected && !is_confirming {
+                                    let hint_w = if is_selected && !is_confirming && show_row_badges
+                                    {
                                         let hit_rect = Rect::from_min_max(
                                             Pos2::new(row_rect.right() - 56.0, row_rect.top()),
                                             row_rect.max,
@@ -2002,6 +2026,31 @@ impl eframe::App for CenrustApp {
                 }
             });
 
+        if self.settings.show_footer_hints {
+            let footer_top = full_rect_capture.bottom() - FOOTER_HEIGHT;
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Middle,
+                Id::new("cenrust-footer-hints"),
+            ));
+            painter.line_segment(
+                [
+                    Pos2::new(full_rect_capture.left() + 8.0, footer_top),
+                    Pos2::new(full_rect_capture.right() - 8.0, footer_top),
+                ],
+                Stroke::new(1.0_f32, p.line),
+            );
+            painter.text(
+                Pos2::new(
+                    full_rect_capture.left() + 14.0,
+                    footer_top + FOOTER_HEIGHT * 0.5,
+                ),
+                Align2::LEFT_CENTER,
+                "↵ Launch  ·  Right-click Options  ·  Esc Hide",
+                FontId::proportional(11.0),
+                p.text_muted,
+            );
+        }
+
         if self.context_menu.is_some() {
             self.draw_context_menu(ctx, full_rect_capture, p);
         }
@@ -2040,11 +2089,11 @@ fn group_results_for_query(
     let mut reordered = Vec::new();
     let mut headers = Vec::new();
     for label in group_order {
-        if let Some(items) = buckets.remove(label) {
-            if !items.is_empty() {
-                headers.push((reordered.len(), label));
-                reordered.extend(items);
-            }
+        if let Some(items) = buckets.remove(label)
+            && !items.is_empty()
+        {
+            headers.push((reordered.len(), label));
+            reordered.extend(items);
         }
     }
     (reordered, headers)
@@ -2073,7 +2122,7 @@ fn build_highlighted_title_job(
         let mut lo = 0usize;
         let mut hi = chars.len();
         while lo < hi {
-            let mid = (lo + hi + 1) / 2;
+            let mid = (lo + hi).div_ceil(2);
             let candidate = format!("{}…", chars[..mid].iter().collect::<String>());
             let w = painter
                 .layout_no_wrap(candidate, font.clone(), base_color)
@@ -2310,10 +2359,10 @@ fn main() -> eframe::Result<()> {
                 if hwnd != 0 {
                     win_native::wake_window_loop(hwnd);
                 }
-                if let Ok(slot) = ev_ctx.lock() {
-                    if let Some(ref c) = *slot {
-                        c.request_repaint();
-                    }
+                if let Ok(slot) = ev_ctx.lock()
+                    && let Some(ref c) = *slot
+                {
+                    c.request_repaint();
                 }
             };
 
@@ -2358,10 +2407,10 @@ fn main() -> eframe::Result<()> {
             };
 
             loop {
-                if let Some(ev_raw) = show_event_raw {
-                    if win_native::poll_show_event(ev_raw) {
-                        toggle_now();
-                    }
+                if let Some(ev_raw) = show_event_raw
+                    && win_native::poll_show_event(ev_raw)
+                {
+                    toggle_now();
                 }
 
                 while let Ok(ev) = menu_rx.try_recv() {

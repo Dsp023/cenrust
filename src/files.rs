@@ -106,13 +106,9 @@ fn search_user_folders(
             .follow_links(false)
             .into_iter()
             .filter_entry(|entry| {
-                if entry.depth() > 0
+                !(entry.depth() > 0
                     && entry.file_type().is_dir()
-                    && should_skip_dir(entry.path(), excluded_dirs)
-                {
-                    return false;
-                }
-                true
+                    && should_skip_dir(entry.path(), excluded_dirs))
             });
 
         for item in walker.filter_map(Result::ok) {
@@ -307,13 +303,15 @@ pub fn browse_for_exe() -> Option<String> {
     use windows::core::{PWSTR, w};
 
     let mut buffer = vec![0u16; 520];
-    let mut ofn = OPENFILENAMEW::default();
-    ofn.lStructSize = size_of::<OPENFILENAMEW>() as u32;
-    ofn.lpstrFilter = w!("Executable files (*.exe)\0*.exe\0All files (*.*)\0*.*\0\0");
-    ofn.lpstrFile = PWSTR(buffer.as_mut_ptr());
-    ofn.nMaxFile = buffer.len() as u32;
-    ofn.lpstrTitle = w!("Select rustyfiles.exe");
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        lpstrFilter: w!("Executable files (*.exe)\0*.exe\0All files (*.*)\0*.*\0\0"),
+        lpstrFile: PWSTR(buffer.as_mut_ptr()),
+        nMaxFile: buffer.len() as u32,
+        lpstrTitle: w!("Select rustyfiles.exe"),
+        Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
 
     let ok = unsafe { GetOpenFileNameW(&mut ofn).as_bool() };
     if !ok {

@@ -71,14 +71,12 @@ pub fn get_or_extract_icon_png(launch_target: &str) -> Option<Arc<[u8]>> {
     let cache_path =
         icon_cache_dir().map(|dir| dir.join(format!("{}.png", hash_target_key(trimmed))));
 
-    if let Some(ref path) = cache_path {
-        if path.exists() {
-            if let Ok(bytes) = fs::read(path) {
-                if !bytes.is_empty() {
-                    return Some(Arc::from(bytes));
-                }
-            }
-        }
+    if let Some(ref path) = cache_path
+        && path.exists()
+        && let Ok(bytes) = fs::read(path)
+        && !bytes.is_empty()
+    {
+        return Some(Arc::from(bytes));
     }
 
     let png_bytes = extract_icon_png(trimmed)?;
@@ -278,12 +276,17 @@ mod win_gdi {
         mut pixels: Vec<u8>,
         mask_bgra: Option<&[u8]>,
     ) -> Option<Vec<u8>> {
-        let has_alpha = pixels.chunks_exact(4).any(|px| px[3] != 0);
+        let has_alpha = pixels.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
 
         if !has_alpha {
             if let Some(mask) = mask_bgra {
                 if mask.len() == pixels.len() {
-                    for (px, mpx) in pixels.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
+                    for (px, mpx) in pixels
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(mask.as_chunks::<4>().0.iter())
+                    {
                         px[3] = if mpx[0] == 0 && mpx[1] == 0 && mpx[2] == 0 {
                             255
                         } else {
@@ -291,21 +294,23 @@ mod win_gdi {
                         };
                     }
                 } else {
-                    for px in pixels.chunks_exact_mut(4) {
+                    for px in pixels.as_chunks_mut::<4>().0.iter_mut() {
                         px[3] = 255;
                     }
                 }
             } else {
-                for px in pixels.chunks_exact_mut(4) {
+                for px in pixels.as_chunks_mut::<4>().0.iter_mut() {
                     px[3] = 255;
                 }
             }
         } else {
             let seems_premultiplied = pixels
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .all(|px| px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3]);
             if seems_premultiplied {
-                for px in pixels.chunks_exact_mut(4) {
+                for px in pixels.as_chunks_mut::<4>().0.iter_mut() {
                     let a = px[3];
                     if a > 0 && a < 255 {
                         px[0] = ((u16::from(px[0]) * 255) / u16::from(a)).min(255) as u8;
@@ -316,7 +321,7 @@ mod win_gdi {
             }
         }
 
-        for px in pixels.chunks_exact_mut(4) {
+        for px in pixels.as_chunks_mut::<4>().0.iter_mut() {
             px.swap(0, 2);
         }
 
