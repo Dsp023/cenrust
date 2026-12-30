@@ -244,21 +244,8 @@ fn try_evaluate_math(trimmed: &str) -> Option<String> {
     Some(format_math_result(value))
 }
 
-fn percent_encode_query(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for byte in input.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else {
-            out.push('%');
-            out.push_str(&format!("{byte:02X}"));
-        }
-    }
-    out
-}
-
 fn make_explorer_file_search_entry(query: &str) -> AppEntry {
-    let encoded = percent_encode_query(query);
+    let encoded = crate::bangs::url_encode(query);
     AppEntry {
         id: format!("file_search:{encoded}"),
         name: format!("Search files for '{query}'"),

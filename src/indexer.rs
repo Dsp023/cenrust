@@ -395,28 +395,13 @@ fn friendly_exe_name(exe_key: &str, exe_path: &Path) -> String {
 
 #[cfg(windows)]
 fn scan_registry_app_paths(entries: &mut Vec<AppEntry>, seen_names: &mut HashSet<String>) {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
+    use crate::win_util::{RegKeyGuard, wide_null};
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, REG_EXPAND_SZ,
-        REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW,
+        REG_SZ, REG_VALUE_TYPE, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW,
     };
     use windows::core::{PCWSTR, PWSTR};
-
-    struct RegKeyGuard(HKEY);
-
-    impl Drop for RegKeyGuard {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = RegCloseKey(self.0);
-            }
-        }
-    }
-
-    fn wide_null(s: &str) -> Vec<u16> {
-        OsStr::new(s).encode_wide().chain(Some(0)).collect()
-    }
 
     let subkey_path = wide_null(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths");
 

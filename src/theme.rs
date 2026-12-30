@@ -266,21 +266,13 @@ pub fn ferrite_palette() -> Palette {
 
 #[cfg(windows)]
 pub fn system_prefers_light() -> bool {
+    use crate::win_util::RegKeyGuard;
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD, REG_VALUE_TYPE, RegCloseKey, RegOpenKeyExW,
+        HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD, REG_VALUE_TYPE, RegOpenKeyExW,
         RegQueryValueExW,
     };
     use windows::core::w;
-
-    struct RegKeyGuard(HKEY);
-    impl Drop for RegKeyGuard {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = RegCloseKey(self.0);
-            }
-        }
-    }
 
     let mut hkey = HKEY::default();
     let status = unsafe {
@@ -483,4 +475,39 @@ pub fn apply_clean_visuals(ctx: &egui::Context, p: Palette, transparent_panels: 
         interact_handle_opacity: 0.50,
     };
     ctx.set_style(style);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_hex_color_with_or_without_hash() {
+        assert_eq!(
+            parse_hex_color("#FF8A3D"),
+            Some(Color32::from_rgb(255, 138, 61))
+        );
+        assert_eq!(
+            parse_hex_color("4f8cff"),
+            Some(Color32::from_rgb(79, 140, 255))
+        );
+        assert_eq!(parse_hex_color("#12345"), None);
+        assert_eq!(parse_hex_color("zzzzzz"), None);
+    }
+
+    #[test]
+    fn contrast_text_picks_readable_foreground() {
+        assert_eq!(
+            contrast_text_on(Color32::WHITE),
+            Color32::from_rgb(20, 20, 22)
+        );
+        assert_eq!(contrast_text_on(Color32::BLACK), Color32::WHITE);
+    }
+
+    #[test]
+    fn resolve_theme_palette_applies_custom_accent() {
+        let p = resolve_theme_palette(ThemePreset::Ferrite, Some("#22C55E"));
+        assert_eq!(p.accent, Color32::from_rgb(34, 197, 94));
+        assert!(p.is_dark);
+    }
 }

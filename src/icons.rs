@@ -154,15 +154,14 @@ fn extract_icon_png(_target: &str) -> Option<Vec<u8>> {
 
 #[cfg(windows)]
 mod win_gdi {
+    use crate::win_util::{ScreenDcGuard, wide_null};
     use image::{ImageBuffer, ImageFormat, Rgba};
-    use std::ffi::OsStr;
     use std::io::Cursor;
     use std::mem::size_of;
-    use std::os::windows::ffi::OsStrExt;
     use windows::Win32::Foundation::SIZE;
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC,
-        GetDIBits, GetObjectW, HBITMAP, HDC, HGDIOBJ, ReleaseDC,
+        GetDIBits, GetObjectW, HBITMAP, HDC, HGDIOBJ,
     };
     use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
     use windows::Win32::UI::Shell::{
@@ -172,24 +171,14 @@ mod win_gdi {
     use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
     use windows::core::PCWSTR;
 
-    struct ScreenDcGuard(HDC);
-
-    impl ScreenDcGuard {
-        fn get() -> Option<Self> {
-            let hdc = unsafe { GetDC(None) };
-            if hdc.is_invalid() {
-                None
-            } else {
-                Some(Self(hdc))
-            }
-        }
-    }
-
-    impl Drop for ScreenDcGuard {
-        fn drop(&mut self) {
-            unsafe {
-                ReleaseDC(None, self.0);
-            }
+    fn acquire_screen_dc() -> Option<ScreenDcGuard> {
+        // SAFETY: `GetDC(None)` acquires a DC for the entire screen; wrapped immediately
+        // in `ScreenDcGuard` if valid so `ReleaseDC` runs on all return paths.
+        let hdc = unsafe { GetDC(None) };
+        if hdc.is_invalid() {
+            None
+        } else {
+            Some(ScreenDcGuard(hdc))
         }
     }
 
@@ -198,6 +187,7 @@ mod win_gdi {
     impl Drop for BitmapGuard {
         fn drop(&mut self) {
             if !self.0.is_invalid() {
+                // SAFETY: `BitmapGuard` owns the `HBITMAP`.
                 unsafe {
                     let _ = DeleteObject(HGDIOBJ(self.0.0));
                 }
@@ -210,15 +200,12 @@ mod win_gdi {
     impl Drop for IconGuard {
         fn drop(&mut self) {
             if !self.0.is_invalid() {
+                // SAFETY: `IconGuard` owns the `HICON`.
                 unsafe {
                     let _ = DestroyIcon(self.0);
                 }
             }
         }
-    }
-
-    fn wide_null(s: &str) -> Vec<u16> {
-        OsStr::new(s).encode_wide().chain(Some(0)).collect()
     }
 
     fn read_bitmap_bgra(hdc: HDC, hbitmap: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
@@ -342,7 +329,7 @@ mod win_gdi {
         let color_guard = BitmapGuard(icon_info.hbmColor);
         let mask_guard = BitmapGuard(icon_info.hbmMask);
 
-        let hdc = ScreenDcGuard::get()?;
+        let hdc = acquire_screen_dc()?;
         if !color_guard.0.is_invalid() {
             let (width, height, color_bgra) = read_bitmap_bgra(hdc.0, color_guard.0)?;
             let mask_bgra = if !mask_guard.0.is_invalid() {
@@ -391,7 +378,7 @@ mod win_gdi {
         };
 
         let bm_guard = BitmapGuard(hbitmap);
-        let hdc = ScreenDcGuard::get()?;
+        let hdc = acquire_screen_dc()?;
         let (width, height, bgra) = read_bitmap_bgra(hdc.0, bm_guard.0)?;
         bgra_to_png(width, height, bgra, None)
     }

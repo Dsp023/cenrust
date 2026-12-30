@@ -15,6 +15,7 @@ mod settings_ui;
 mod system_actions;
 mod theme;
 mod usage;
+mod win_util;
 mod window_switcher;
 
 use action_icons::draw_action_icon;

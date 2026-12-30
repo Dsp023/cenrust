@@ -191,3 +191,36 @@ pub fn match_snippets(query_lower: &str, cfg: &BangsConfig) -> Vec<AppEntry> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn url_encode_preserves_unreserved_and_escapes_symbols() {
+        assert_eq!(url_encode("abc-123_4.5~6"), "abc-123_4.5~6");
+        assert_eq!(url_encode("rust lang & docs"), "rust%20lang%20%26%20docs");
+    }
+
+    #[test]
+    fn matches_snippets_case_insensitively() {
+        let mut cfg = BangsConfig::default();
+        cfg.snippets
+            .insert("sig".to_string(), "Best regards,\nCenRust".to_string());
+        let matches = match_snippets("sig", &cfg);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].name, "sig");
+        assert!(matches[0].subtitle.contains("Best regards,"));
+    }
+
+    #[test]
+    fn matches_bang_prefix_and_encodes_query() {
+        let mut cfg = BangsConfig::default();
+        cfg.bangs.insert(
+            "g".to_string(),
+            "https://example.com/?q={query}".to_string(),
+        );
+        let entry = match_bang("!g rust 2024", &cfg).expect("bang should match");
+        assert_eq!(entry.launch_target, "https://example.com/?q=rust%202024");
+    }
+}

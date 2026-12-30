@@ -308,9 +308,10 @@ where
     F: FnOnce(Option<String>) + Send + 'static,
 {
     std::thread::spawn(move || {
+        use crate::win_util::ScreenDcGuard;
         use std::time::Duration;
         use windows::Win32::Foundation::POINT;
-        use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+        use windows::Win32::Graphics::Gdi::{GetDC, GetPixel};
         use windows::Win32::UI::Input::KeyboardAndMouse::{
             GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON,
         };
@@ -333,10 +334,8 @@ where
                 if unsafe { GetCursorPos(&mut pt) }.is_ok() {
                     let hdc = unsafe { GetDC(None) };
                     if !hdc.is_invalid() {
-                        let colorref = unsafe { GetPixel(hdc, pt.x, pt.y) };
-                        unsafe {
-                            ReleaseDC(None, hdc);
-                        }
+                        let dc = ScreenDcGuard(hdc);
+                        let colorref = unsafe { GetPixel(dc.0, pt.x, pt.y) };
                         let raw = colorref.0;
                         let r = (raw & 0xFF) as u8;
                         let g = ((raw >> 8) & 0xFF) as u8;
@@ -360,4 +359,44 @@ where
     F: FnOnce(Option<String>) + Send + 'static,
 {
     on_done(None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_round_trips_ascii_and_utf8() {
+        for sample in ["", "f", "fo", "foo", "hello world", "CenRust ⚡"] {
+            let encoded = encode_base64(sample.as_bytes());
+            let decoded = decode_base64(&encoded).expect("valid base64 should decode");
+            assert_eq!(String::from_utf8(decoded).unwrap(), sample);
+        }
+    }
+
+    #[test]
+    fn decode_base64_rejects_invalid_input() {
+        assert!(decode_base64("abc").is_err());
+        assert!(decode_base64("!!!!").is_err());
+    }
+
+    #[test]
+    fn converts_hex_colors_to_rgb() {
+        let (rgb, _) = convert_unit_or_color("#ff8a3d").expect("6-digit hex");
+        assert_eq!(rgb, "rgb(255, 138, 61)");
+        let (short, _) = convert_unit_or_color("#fff").expect("3-digit hex");
+        assert_eq!(short, "rgb(255, 255, 255)");
+        assert!(convert_unit_or_color("#12345").is_none());
+    }
+
+    #[test]
+    fn converts_common_units() {
+        assert_eq!(convert_unit_or_color("32px").unwrap().0, "2 rem");
+        assert_eq!(convert_unit_or_color("2 rem").unwrap().0, "32 px");
+        assert_eq!(convert_unit_or_color("32f").unwrap().0, "0 °C");
+        assert_eq!(convert_unit_or_color("100c").unwrap().0, "212 °F");
+        assert_eq!(convert_unit_or_color("2gb").unwrap().0, "2048 MB");
+        assert_eq!(convert_unit_or_color("1024mb").unwrap().0, "1 GB");
+        assert!(convert_unit_or_color("100 widgets").is_none());
+    }
 }

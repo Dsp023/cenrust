@@ -2,21 +2,13 @@ use std::path::Path;
 
 #[cfg(windows)]
 pub fn is_process_elevated() -> bool {
+    use crate::win_util::HandleGuard;
     use std::mem::size_of;
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Security::{
         GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
     };
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-
-    struct HandleGuard(HANDLE);
-    impl Drop for HandleGuard {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
 
     unsafe {
         let mut token = HANDLE::default();
@@ -51,16 +43,11 @@ pub fn is_process_elevated() -> bool {
 /// Returns `Ok(true)` if launched, `Ok(false)` if the user canceled the UAC prompt.
 #[cfg(windows)]
 pub fn launch_elevated(target: &str, args: Option<&str>) -> Result<bool, String> {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
+    use crate::win_util::wide_null;
     use windows::Win32::Foundation::{ERROR_CANCELLED, GetLastError};
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::PCWSTR;
-
-    fn wide_null(s: &str) -> Vec<u16> {
-        OsStr::new(s).encode_wide().chain(Some(0)).collect()
-    }
 
     let verb = wide_null("runas");
     let file = wide_null(target);

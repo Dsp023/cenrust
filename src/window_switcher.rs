@@ -3,8 +3,9 @@ use crate::indexer::AppEntry;
 
 #[cfg(windows)]
 pub fn list_open_windows(query: &str, max_results: usize) -> Vec<AppEntry> {
+    use crate::win_util::HandleGuard;
     use std::path::Path;
-    use windows::Win32::Foundation::{BOOL, CloseHandle, HANDLE, HWND, LPARAM};
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
     use windows::Win32::System::Threading::{
         OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
         QueryFullProcessImageNameW,
@@ -14,15 +15,6 @@ pub fn list_open_windows(query: &str, max_results: usize) -> Vec<AppEntry> {
         GetWindowThreadProcessId, IsWindowVisible, WS_EX_TOOLWINDOW,
     };
     use windows::core::PWSTR;
-
-    struct ProcessGuard(HANDLE);
-    impl Drop for ProcessGuard {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
 
     struct EnumContext {
         items: Vec<(isize, String, Option<String>)>,
@@ -68,7 +60,7 @@ pub fn list_open_windows(query: &str, max_results: usize) -> Vec<AppEntry> {
                 OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
                     .ok()
                     .and_then(|handle| {
-                        let guard = ProcessGuard(handle);
+                        let guard = HandleGuard(handle);
                         let mut pbuf = vec![0u16; 512];
                         let mut plen = pbuf.len() as u32;
                         QueryFullProcessImageNameW(

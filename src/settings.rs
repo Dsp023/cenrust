@@ -255,3 +255,27 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
             .map_err(|err| format!("Failed to disable Windows startup: {err}"))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_default_and_toml_roundtrip() {
+        let original = CenrustSettings::default();
+        let serialized = toml::to_string_pretty(&original).expect("serialize settings");
+        let parsed: CenrustSettings = toml::from_str(&serialized).expect("deserialize settings");
+        assert_eq!(parsed.window_width, original.window_width);
+        assert_eq!(parsed.corner_radius, original.corner_radius);
+        assert_eq!(parsed.max_results, original.max_results);
+        assert_eq!(parsed.theme_preset, original.theme_preset);
+        assert_eq!(parsed.row_density, original.row_density);
+    }
+
+    #[test]
+    fn parse_hotkey_accepts_valid_and_rejects_invalid() {
+        assert!(parse_hotkey("Alt+Space", "Toggle").is_ok());
+        assert!(parse_hotkey("Ctrl+Shift+K", "Clipboard").is_ok());
+        assert!(parse_hotkey("NotAKey+Bogus", "Bad").is_err());
+    }
+}

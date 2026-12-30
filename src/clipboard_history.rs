@@ -265,3 +265,44 @@ pub fn write_clipboard_text(text: &str) -> Result<(), String> {
         .set_text(text.to_string())
         .map_err(|err| format!("Failed to copy to clipboard: {err}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_deduplicates_and_moves_to_front() {
+        let h = ClipboardHistory::default();
+        h.record("first".to_string());
+        h.record("second".to_string());
+        h.record("first".to_string());
+        let results = h.search("", 10);
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].launch_target, "first");
+        assert_eq!(results[1].launch_target, "second");
+    }
+
+    #[test]
+    fn paused_history_ignores_new_items_and_clear_empties() {
+        let h = ClipboardHistory::default();
+        h.set_paused(true);
+        h.record("secret".to_string());
+        let empty = h.search("", 10);
+        assert_eq!(empty[0].id, "cb:empty");
+        assert!(empty[0].name.contains("paused"));
+
+        h.set_paused(false);
+        h.record("alpha".to_string());
+        h.clear();
+        assert_eq!(h.search("", 10)[0].id, "cb:empty");
+    }
+
+    #[test]
+    fn caps_history_at_max_items() {
+        let h = ClipboardHistory::default();
+        for i in 0..(MAX_CLIPBOARD_ITEMS + 10) {
+            h.record(format!("item-{i}"));
+        }
+        assert_eq!(h.search("", 100).len(), MAX_CLIPBOARD_ITEMS);
+    }
+}
