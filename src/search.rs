@@ -1,4 +1,4 @@
-use crate::bangs::{match_aliases, match_bang, url_encode, BangsConfig};
+use crate::bangs::{BangsConfig, match_aliases, match_bang, url_encode};
 use crate::clipboard_history::ClipboardHistory;
 use crate::dev_utils::match_dev_utilities;
 use crate::files::search_files_sync;
@@ -8,8 +8,8 @@ use crate::settings::{CenrustSettings, FileManager};
 use crate::system_actions::BUILTIN_ACTIONS;
 use crate::usage::UsageTracker;
 use crate::window_switcher::list_open_windows;
-use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher;
+use fuzzy_matcher::skim::SkimMatcherV2;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -20,7 +20,10 @@ fn is_word_boundary_prefix(text_lower: &str, query_lower: &str) -> bool {
 }
 
 fn acronym_match_bonus(name_lower: &str, query_lower: &str) -> i64 {
-    if query_lower.len() < 2 || query_lower.len() > 6 || !query_lower.chars().all(|c| c.is_ascii_alphanumeric()) {
+    if query_lower.len() < 2
+        || query_lower.len() > 6
+        || !query_lower.chars().all(|c| c.is_ascii_alphanumeric())
+    {
         return 0;
     }
     let initials: String = name_lower
@@ -45,7 +48,10 @@ fn builtin_alias_bonus(name_lower: &str, query_lower: &str) -> i64 {
         ("windows powershell", &["ps", "ps1", "powershell", "pwsh"]),
         ("powershell", &["ps", "pwsh"]),
         ("visual studio code", &["code", "vsc", "vscode"]),
-        ("file explorer", &["explorer", "exp", "files", "my computer"]),
+        (
+            "file explorer",
+            &["explorer", "exp", "files", "my computer"],
+        ),
         ("task manager", &["taskmgr", "tm", "task"]),
         ("control panel", &["control", "cp", "cpl"]),
         ("registry editor", &["regedit", "reg"]),
@@ -327,77 +333,90 @@ fn strip_port_prefix(trimmed: &str) -> Option<&str> {
 
 pub fn search_items(
     query: &str,
-    apps: &[AppEntry],
+    apps: &[std::sync::Arc<AppEntry>],
     usage: &UsageTracker,
     clipboard: &ClipboardHistory,
     cfg: &CenrustSettings,
     bangs: &BangsConfig,
-) -> Vec<AppEntry> {
+    matcher: &SkimMatcherV2,
+) -> Vec<std::sync::Arc<AppEntry>> {
+    use std::sync::Arc;
+
     let trimmed = query.trim();
     let max_results = cfg.max_results.clamp(3, 15);
 
     // Custom bangs (!gh, !yt, !g, !crates, or user-defined in config.toml)
     if let Some(entry) = match_bang(trimmed, bangs) {
-        return vec![entry];
+        return vec![Arc::new(entry)];
     }
 
     // Built-in dev/utility generators (uuid, now/ts, b64 <text>, hex/color)
     if let Some(dev_entries) = match_dev_utilities(trimmed) {
-        return dev_entries;
+        return dev_entries.into_iter().map(Arc::new).collect();
     }
 
     // Open Window Switcher (`w` / `w <query>`)
     if let Some(win_query) = strip_window_prefix(trimmed) {
-        return list_open_windows(win_query, max_results);
+        return list_open_windows(win_query, max_results)
+            .into_iter()
+            .map(Arc::new)
+            .collect();
     }
 
     // Dev Port Killer (`port <n>` / `kill <n>`)
     if let Some(port_query) = strip_port_prefix(trimmed) {
-        return search_listening_ports(port_query, max_results);
+        return search_listening_ports(port_query, max_results)
+            .into_iter()
+            .map(Arc::new)
+            .collect();
     }
 
     // Shell runner (`> <command>`)
     if let Some(rest) = trimmed.strip_prefix('>') {
         let command = rest.trim();
         if command.is_empty() {
-            return vec![AppEntry {
+            return vec![Arc::new(AppEntry {
                 id: "command:placeholder".to_string(),
                 name: "Run in Windows Terminal / PowerShell...".to_string(),
                 subtitle: "Type a shell command after '>'".to_string(),
                 launch_target: String::new(),
                 entry_type: "command".to_string(),
                 icon_png: None,
-            }];
+            })];
         }
-        return vec![AppEntry {
+        return vec![Arc::new(AppEntry {
             id: format!("command:{command}"),
             name: format!("Run in Windows Terminal / PowerShell: {command}"),
             subtitle: "Press Enter to execute command".to_string(),
             launch_target: command.to_string(),
             entry_type: "command".to_string(),
             icon_png: None,
-        }];
+        })];
     }
 
     // Web search (`? <query>`)
     if let Some(rest) = trimmed.strip_prefix('?') {
         let web_query = rest.trim();
         if web_query.is_empty() {
-            return vec![AppEntry {
+            return vec![Arc::new(AppEntry {
                 id: "web:placeholder".to_string(),
                 name: "Search Google...".to_string(),
                 subtitle: "Type your search query after '?'".to_string(),
                 launch_target: String::new(),
                 entry_type: "web".to_string(),
                 icon_png: None,
-            }];
+            })];
         }
-        return vec![make_web_search_entry(web_query)];
+        return vec![Arc::new(make_web_search_entry(web_query))];
     }
 
     // Clipboard history (`cb` / `cb <filter>`)
     if let Some(filter) = strip_clipboard_prefix(trimmed) {
-        return clipboard.search(filter, max_results);
+        return clipboard
+            .search(filter, max_results)
+            .into_iter()
+            .map(Arc::new)
+            .collect();
     }
 
     // Quick file search (`f <query>` / `file <query>`)
@@ -407,7 +426,10 @@ pub fn search_items(
             &cfg.extra_search_dirs,
             &cfg.excluded_dirs,
             max_results,
-        );
+        )
+        .into_iter()
+        .map(Arc::new)
+        .collect();
     }
 
     if trimmed.is_empty() {
@@ -415,43 +437,47 @@ pub fn search_items(
     }
 
     let query_lower = trimmed.to_lowercase();
-    let mut fixed_top: Vec<AppEntry> = Vec::new();
+    let mut fixed_top: Vec<Arc<AppEntry>> = Vec::new();
 
     if let Some(formatted) = try_evaluate_math(trimmed) {
-        fixed_top.push(AppEntry {
+        fixed_top.push(Arc::new(AppEntry {
             id: "calculator:result".to_string(),
             name: format!("= {formatted}"),
             subtitle: "Press Enter to copy result to clipboard".to_string(),
             launch_target: formatted,
             entry_type: "calculator".to_string(),
             icon_png: None,
-        });
+        }));
     }
 
     if query_lower == "reload" || query_lower == "reindex" {
-        fixed_top.push(AppEntry {
+        fixed_top.push(Arc::new(AppEntry {
             id: "action:reindex".to_string(),
             name: "Reindex Windows Applications & Reload Config".to_string(),
             subtitle: "Refresh app index, icons, and config.toml bangs/aliases".to_string(),
             launch_target: "reindex".to_string(),
             entry_type: "action".to_string(),
             icon_png: None,
-        });
+        }));
     }
 
     // Custom quick-launch aliases from %AppData%\cenrust\config.toml
-    fixed_top.extend(match_aliases(&query_lower, bangs).into_iter().take(2));
+    fixed_top.extend(
+        match_aliases(&query_lower, bangs)
+            .into_iter()
+            .take(2)
+            .map(Arc::new),
+    );
 
     let show_file_search = cfg.file_manager == FileManager::Explorer;
     let tail_count = 1 + usize::from(show_file_search);
     let match_slots = max_results.saturating_sub(fixed_top.len() + tail_count);
-    let matcher = SkimMatcherV2::default();
-    let mut scored: Vec<(i64, AppEntry)> = Vec::new();
+    let mut scored: Vec<(i64, Arc<AppEntry>)> = Vec::new();
     let mut seen_names: HashSet<String> = HashSet::new();
 
     for action in BUILTIN_ACTIONS {
         if let Some(base_score) = score_builtin_action(
-            &matcher,
+            matcher,
             action.name,
             action.subtitle,
             action.launch_target,
@@ -459,7 +485,7 @@ pub fn search_items(
             trimmed,
             &query_lower,
         ) {
-            let entry = action.to_app_entry();
+            let entry = Arc::new(action.to_app_entry());
             let boost = usage_boost(usage.get_count(&entry.launch_target));
             seen_names.insert(entry.name.to_lowercase());
             scored.push((base_score + boost, entry));
@@ -472,7 +498,7 @@ pub fn search_items(
             continue;
         }
         if let Some(base_score) = score_text_match(
-            &matcher,
+            matcher,
             &entry.name,
             &entry.subtitle,
             &entry.launch_target,
@@ -480,7 +506,7 @@ pub fn search_items(
             &query_lower,
         ) {
             let boost = usage_boost(usage.get_count(&entry.launch_target));
-            scored.push((base_score + boost, entry.clone()));
+            scored.push((base_score + boost, Arc::clone(entry)));
         }
     }
 
@@ -492,9 +518,9 @@ pub fn search_items(
 
     let mut results = fixed_top;
     results.extend(scored.into_iter().take(match_slots).map(|(_, entry)| entry));
-    results.push(make_web_search_entry(trimmed));
+    results.push(Arc::new(make_web_search_entry(trimmed)));
     if show_file_search {
-        results.push(make_explorer_file_search_entry(trimmed));
+        results.push(Arc::new(make_explorer_file_search_entry(trimmed)));
     }
     results
 }
@@ -505,9 +531,9 @@ pub fn launch_detached(target: &str) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::process::CommandExt;
     use std::process::Command;
-    use windows::core::PCWSTR;
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::PCWSTR;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 

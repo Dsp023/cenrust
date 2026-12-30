@@ -1,27 +1,21 @@
-use crate::icons::{get_or_extract_icon_png, ComGuard};
-use serde::{Deserialize, Serialize};
+use crate::icons::{ComGuard, get_or_extract_icon_png};
+use serde::Deserialize;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use walkdir::WalkDir;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct AppEntry {
     pub id: String,
     pub name: String,
     pub subtitle: String,
     pub launch_target: String,
     pub entry_type: String,
-    pub icon_png: Option<Vec<u8>>,
+    pub icon_png: Option<Arc<[u8]>>,
 }
 
-const EXCLUDED_KEYWORDS: &[&str] = &[
-    "uninstall",
-    "remove",
-    "help",
-    "readme",
-    "documentation",
-];
+const EXCLUDED_KEYWORDS: &[&str] = &["uninstall", "remove", "help", "readme", "documentation"];
 
 const SYSTEM_APP_NAMES: &[&str] = &[
     "settings",
@@ -379,8 +373,7 @@ fn friendly_exe_name(exe_key: &str, exe_path: &Path) -> String {
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or(exe_key);
-    let cleaned = clean_display_name(stem)
-        .replace(['_', '-'], " ");
+    let cleaned = clean_display_name(stem).replace(['_', '-'], " ");
 
     // Title-case all-lowercase executable stems so they read naturally.
     if !cleaned.is_empty() && cleaned.chars().all(|c| !c.is_ascii_uppercase()) {
@@ -404,12 +397,12 @@ fn friendly_exe_name(exe_key: &str, exe_path: &Path) -> String {
 fn scan_registry_app_paths(entries: &mut Vec<AppEntry>, seen_names: &mut HashSet<String>) {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
-    use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::System::Registry::{
-        RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER,
-        HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, REG_EXPAND_SZ,
+        REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW,
     };
+    use windows::core::{PCWSTR, PWSTR};
 
     struct RegKeyGuard(HKEY);
 
@@ -467,7 +460,10 @@ fn scan_registry_app_paths(entries: &mut Vec<AppEntry>, seen_names: &mut HashSet
 
             let exe_key = String::from_utf16_lossy(&name_buf[..name_len as usize]);
             let exe_key_lower = exe_key.to_lowercase();
-            if IGNORED_APP_PATH_EXES.iter().any(|ignored| *ignored == exe_key_lower) {
+            if IGNORED_APP_PATH_EXES
+                .iter()
+                .any(|ignored| *ignored == exe_key_lower)
+            {
                 continue;
             }
 
@@ -590,12 +586,13 @@ pub fn scan_installed_apps() -> Vec<AppEntry> {
 
 /// Runs app discovery on a background thread, publishes apps immediately for fast search,
 /// and then extracts/caches native Windows icons in batches without blocking the UI thread.
-pub fn spawn_background_index<F>(apps: Arc<RwLock<Vec<AppEntry>>>, on_update: F)
+pub fn spawn_background_index<F>(apps: Arc<RwLock<Vec<Arc<AppEntry>>>>, on_update: F)
 where
     F: Fn() + Send + 'static,
 {
     std::thread::spawn(move || {
-        let mut discovered = scan_installed_apps();
+        let mut discovered: Vec<Arc<AppEntry>> =
+            scan_installed_apps().into_iter().map(Arc::new).collect();
 
         if let Ok(mut guard) = apps.write() {
             *guard = discovered.clone();
@@ -607,9 +604,11 @@ where
         const FLUSH_BATCH: usize = 10;
         let mut updated_since_flush = 0usize;
 
-        for idx in 0..discovered.len() {
-            if let Some(png) = get_or_extract_icon_png(&discovered[idx].launch_target) {
-                discovered[idx].icon_png = Some(png);
+        for slot in &mut discovered {
+            if let Some(png) = get_or_extract_icon_png(&slot.launch_target) {
+                let mut updated = (**slot).clone();
+                updated.icon_png = Some(png);
+                *slot = Arc::new(updated);
                 updated_since_flush += 1;
 
                 if updated_since_flush >= FLUSH_BATCH {

@@ -8,8 +8,16 @@ pub fn encode_base64(input: &[u8]) -> String {
 
     for chunk in input.chunks(3) {
         let b0 = u32::from(chunk[0]);
-        let b1 = if chunk.len() > 1 { u32::from(chunk[1]) } else { 0 };
-        let b2 = if chunk.len() > 2 { u32::from(chunk[2]) } else { 0 };
+        let b1 = if chunk.len() > 1 {
+            u32::from(chunk[1])
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            u32::from(chunk[2])
+        } else {
+            0
+        };
         let triple = (b0 << 16) | (b1 << 8) | b2;
 
         out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
@@ -145,19 +153,23 @@ where
         use std::time::Duration;
         use windows::Win32::Foundation::POINT;
         use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
-        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON};
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON,
+        };
         use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
         // Wait briefly so the launching click/Enter doesn't trigger immediately.
         std::thread::sleep(Duration::from_millis(220));
 
         let picked = loop {
-            let esc_down = unsafe { (GetAsyncKeyState(i32::from(VK_ESCAPE.0)) as u16) & 0x8000 != 0 };
+            let esc_down =
+                unsafe { (GetAsyncKeyState(i32::from(VK_ESCAPE.0)) as u16) & 0x8000 != 0 };
             if esc_down {
                 break None;
             }
 
-            let lbtn_down = unsafe { (GetAsyncKeyState(i32::from(VK_LBUTTON.0)) as u16) & 0x8000 != 0 };
+            let lbtn_down =
+                unsafe { (GetAsyncKeyState(i32::from(VK_LBUTTON.0)) as u16) & 0x8000 != 0 };
             if lbtn_down {
                 let mut pt = POINT::default();
                 if unsafe { GetCursorPos(&mut pt) }.is_ok() {

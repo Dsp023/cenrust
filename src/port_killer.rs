@@ -4,12 +4,12 @@ use std::collections::HashSet;
 #[cfg(windows)]
 fn process_name_for_pid(pid: u32) -> String {
     use std::path::Path;
-    use windows::core::PWSTR;
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION,
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
     };
+    use windows::core::PWSTR;
 
     struct ProcessGuard(HANDLE);
     impl Drop for ProcessGuard {
@@ -201,7 +201,7 @@ pub fn search_listening_ports(_query: &str, _max_results: usize) -> Vec<AppEntry
 #[cfg(windows)]
 pub fn terminate_port_process(target: &str) -> Result<String, String> {
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
 
     struct ProcessGuard(HANDLE);
     impl Drop for ProcessGuard {

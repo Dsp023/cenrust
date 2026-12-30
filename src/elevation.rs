@@ -5,7 +5,7 @@ pub fn is_process_elevated() -> bool {
     use std::mem::size_of;
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Security::{
-        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
     };
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -53,10 +53,10 @@ pub fn is_process_elevated() -> bool {
 pub fn launch_elevated(target: &str, args: Option<&str>) -> Result<bool, String> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{GetLastError, ERROR_CANCELLED};
+    use windows::Win32::Foundation::{ERROR_CANCELLED, GetLastError};
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::PCWSTR;
 
     fn wide_null(s: &str) -> Vec<u16> {
         OsStr::new(s).encode_wide().chain(Some(0)).collect()
@@ -71,7 +71,9 @@ pub fn launch_elevated(target: &str, args: Option<&str>) -> Result<bool, String>
             None,
             PCWSTR(verb.as_ptr()),
             PCWSTR(file.as_ptr()),
-            params.as_ref().map_or(PCWSTR::null(), |p| PCWSTR(p.as_ptr())),
+            params
+                .as_ref()
+                .map_or(PCWSTR::null(), |p| PCWSTR(p.as_ptr())),
             None,
             SW_SHOWNORMAL,
         )
@@ -96,11 +98,14 @@ pub fn launch_elevated(target: &str, args: Option<&str>) -> Result<bool, String>
 
 #[cfg(not(windows))]
 pub fn launch_elevated(target: &str, _args: Option<&str>) -> Result<bool, String> {
-    Err(format!("Elevation for '{target}' is only supported on Windows"))
+    Err(format!(
+        "Elevation for '{target}' is only supported on Windows"
+    ))
 }
 
 pub fn restart_as_admin() -> Result<bool, String> {
-    let exe = std::env::current_exe().map_err(|err| format!("Could not find current exe: {err}"))?;
+    let exe =
+        std::env::current_exe().map_err(|err| format!("Could not find current exe: {err}"))?;
     launch_elevated(&exe.to_string_lossy(), None)
 }
 

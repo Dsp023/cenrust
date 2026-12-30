@@ -1,10 +1,13 @@
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Returns `%LocalAppData%\Cenrust\icon-cache\`, creating it if needed.
 pub fn icon_cache_dir() -> Option<PathBuf> {
     let local_app_data = std::env::var_os("LOCALAPPDATA")?;
-    let dir = PathBuf::from(local_app_data).join("Cenrust").join("icon-cache");
+    let dir = PathBuf::from(local_app_data)
+        .join("Cenrust")
+        .join("icon-cache");
     if !dir.exists() {
         fs::create_dir_all(&dir).ok()?;
     }
@@ -32,8 +35,8 @@ pub fn clear_cached_icons() -> Result<usize, String> {
         return Ok(0);
     };
     let mut removed = 0usize;
-    let entries = fs::read_dir(&dir)
-        .map_err(|err| format!("Failed to read icon cache directory: {err}"))?;
+    let entries =
+        fs::read_dir(&dir).map_err(|err| format!("Failed to read icon cache directory: {err}"))?;
     for entry in entries.filter_map(Result::ok) {
         let path = entry.path();
         if path.is_file() && fs::remove_file(&path).is_ok() {
@@ -58,8 +61,8 @@ fn hash_target_key(target: &str) -> String {
 }
 
 /// Loads cached PNG bytes if present, otherwise extracts the native Windows icon,
-/// writes it to `%LocalAppData%\Cenrust\icon-cache\`, and returns raw PNG bytes.
-pub fn get_or_extract_icon_png(launch_target: &str) -> Option<Vec<u8>> {
+/// writes it to `%LocalAppData%\Cenrust\icon-cache\`, and returns shared PNG bytes.
+pub fn get_or_extract_icon_png(launch_target: &str) -> Option<Arc<[u8]>> {
     let trimmed = launch_target.trim();
     if trimmed.is_empty() {
         return None;
@@ -72,7 +75,7 @@ pub fn get_or_extract_icon_png(launch_target: &str) -> Option<Vec<u8>> {
         if path.exists() {
             if let Ok(bytes) = fs::read(path) {
                 if !bytes.is_empty() {
-                    return Some(bytes);
+                    return Some(Arc::from(bytes));
                 }
             }
         }
@@ -84,7 +87,7 @@ pub fn get_or_extract_icon_png(launch_target: &str) -> Option<Vec<u8>> {
         let _ = fs::write(path, &png_bytes);
     }
 
-    Some(png_bytes)
+    Some(Arc::from(png_bytes))
 }
 
 /// Decodes raw PNG bytes into `(width, height, rgba_pixels)` for `egui::ColorImage`.
@@ -102,7 +105,7 @@ pub struct ComGuard {
 #[cfg(windows)]
 impl ComGuard {
     pub fn init_sta() -> Self {
-        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         Self {
             should_uninit: hr.is_ok(),
@@ -158,18 +161,18 @@ mod win_gdi {
     use std::io::Cursor;
     use std::mem::size_of;
     use std::os::windows::ffi::OsStrExt;
-    use windows::core::PCWSTR;
     use windows::Win32::Foundation::SIZE;
     use windows::Win32::Graphics::Gdi::{
-        DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO,
-        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+        BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC,
+        GetDIBits, GetObjectW, HBITMAP, HDC, HGDIOBJ, ReleaseDC,
     };
     use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
     use windows::Win32::UI::Shell::{
-        IShellItemImageFactory, SHCreateItemFromParsingName, SHGetFileInfoW, SHFILEINFOW,
-        SHGFI_ICON, SHGFI_LARGEICON, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
+        IShellItemImageFactory, SHCreateItemFromParsingName, SHFILEINFOW, SHGFI_ICON,
+        SHGFI_LARGEICON, SHGetFileInfoW, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
+    use windows::core::PCWSTR;
 
     struct ScreenDcGuard(HDC);
 

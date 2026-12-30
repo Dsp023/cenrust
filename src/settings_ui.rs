@@ -2,8 +2,8 @@ use crate::elevation::is_process_elevated;
 use crate::files::{browse_for_exe, resolve_rustyfiles_exe};
 use crate::icons::count_cached_icons;
 use crate::indexer::AppEntry;
-use crate::settings::{config_dir, local_cache_dir, CenrustSettings, FileManager};
-use crate::theme::{install_windows_fonts, resolve_palette, Appearance};
+use crate::settings::{CenrustSettings, FileManager, config_dir, local_cache_dir};
+use crate::theme::{Appearance, resolve_palette};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Margin, RichText, Stroke, Vec2};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,7 +99,6 @@ pub struct SettingsViewState {
     pub is_elevated: bool,
     pub rustyfiles_detected: bool,
     pub rustyfiles_path_input: String,
-    fonts_installed: bool,
 }
 
 impl SettingsViewState {
@@ -116,11 +115,10 @@ impl SettingsViewState {
             is_elevated: is_process_elevated(),
             rustyfiles_detected: false,
             rustyfiles_path_input: rf_input,
-            fonts_installed: false,
         }
     }
 
-    pub fn sync_stats(&mut self, apps: &[AppEntry]) {
+    pub fn sync_stats(&mut self, apps: &[std::sync::Arc<AppEntry>]) {
         self.app_count = apps.len();
         self.icon_count = count_cached_icons();
         self.is_elevated = is_process_elevated();
@@ -182,8 +180,11 @@ fn switch(ui: &mut egui::Ui, on: &mut bool, on_fill: Color32, off_fill: Color32)
         *on = !*on;
         resp.mark_changed();
     }
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(11), if *on { on_fill } else { off_fill });
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(11),
+        if *on { on_fill } else { off_fill },
+    );
     let x = if *on {
         rect.right() - 11.0
     } else {
@@ -290,13 +291,11 @@ fn card_block_row(
     }
 }
 
-pub fn render_settings_ui(ctx: &egui::Context, state: &mut SettingsViewState) -> Vec<SettingsAction> {
+pub fn render_settings_ui(
+    ctx: &egui::Context,
+    state: &mut SettingsViewState,
+) -> Vec<SettingsAction> {
     let mut actions = Vec::new();
-
-    if !state.fonts_installed {
-        install_windows_fonts(ctx);
-        state.fonts_installed = true;
-    }
 
     let sp = SettingsPalette::for_appearance(state.draft.appearance);
 

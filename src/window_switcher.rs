@@ -4,16 +4,16 @@ use crate::indexer::AppEntry;
 #[cfg(windows)]
 pub fn list_open_windows(query: &str, max_results: usize) -> Vec<AppEntry> {
     use std::path::Path;
-    use windows::core::PWSTR;
     use windows::Win32::Foundation::{BOOL, CloseHandle, HANDLE, HWND, LPARAM};
     use windows::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION,
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowLongW, GetWindowTextLengthW, GetWindowTextW,
-        GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, WS_EX_TOOLWINDOW,
+        EnumWindows, GWL_EXSTYLE, GetWindowLongW, GetWindowTextLengthW, GetWindowTextW,
+        GetWindowThreadProcessId, IsWindowVisible, WS_EX_TOOLWINDOW,
     };
+    use windows::core::PWSTR;
 
     struct ProcessGuard(HANDLE);
     impl Drop for ProcessGuard {
@@ -50,7 +50,9 @@ pub fn list_open_windows(query: &str, max_results: usize) -> Vec<AppEntry> {
                 return BOOL(1);
             }
 
-            let title = String::from_utf16_lossy(&buf[..read as usize]).trim().to_string();
+            let title = String::from_utf16_lossy(&buf[..read as usize])
+                .trim()
+                .to_string();
             if title.is_empty()
                 || title.eq_ignore_ascii_case("Program Manager")
                 || title.eq_ignore_ascii_case("Cenrust")
@@ -153,8 +155,8 @@ pub fn focus_window(hwnd_str: &str) -> Result<(), String> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
-        SetForegroundWindow, ShowWindow, SW_RESTORE,
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, SW_RESTORE,
+        SetForegroundWindow, ShowWindow,
     };
 
     let hwnd_raw: isize = hwnd_str
@@ -170,9 +172,8 @@ pub fn focus_window(hwnd_str: &str) -> Result<(), String> {
         let fg = GetForegroundWindow();
         let cur_tid = GetCurrentThreadId();
         let fg_tid = GetWindowThreadProcessId(fg, None);
-        let attached = fg_tid != 0
-            && fg_tid != cur_tid
-            && AttachThreadInput(fg_tid, cur_tid, true).as_bool();
+        let attached =
+            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(fg_tid, cur_tid, true).as_bool();
         let _ = BringWindowToTop(target);
         let _ = SetForegroundWindow(target);
         if attached {

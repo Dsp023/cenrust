@@ -70,12 +70,12 @@ pub fn dark_palette() -> Palette {
 
 #[cfg(windows)]
 pub fn system_prefers_light() -> bool {
-    use windows::core::w;
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::System::Registry::{
-        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
-        REG_DWORD, REG_VALUE_TYPE,
+        HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD, REG_VALUE_TYPE, RegCloseKey, RegOpenKeyExW,
+        RegQueryValueExW,
     };
+    use windows::core::w;
 
     struct RegKeyGuard(HKEY);
     impl Drop for RegKeyGuard {
@@ -141,25 +141,32 @@ pub fn resolve_palette(appearance: Appearance) -> Palette {
 }
 
 pub fn install_windows_fonts(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
+    let mut fonts = FontDefinitions::empty();
 
-    let prop_bytes = fs::read(r"C:\Windows\Fonts\SegUIVar.ttf")
-        .or_else(|_| fs::read(r"C:\Windows\Fonts\segoeui.ttf"))
+    let fonts_dir = std::env::var_os("WINDIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
+        .join("Fonts");
+
+    let prop_bytes = fs::read(fonts_dir.join("SegUIVar.ttf"))
+        .or_else(|_| fs::read(fonts_dir.join("segoeui.ttf")))
+        .or_else(|_| fs::read(fonts_dir.join("arial.ttf")))
         .ok();
+
     if let Some(bytes) = prop_bytes {
-        fonts
-            .font_data
-            .insert("win_ui".to_owned(), Arc::new(FontData::from_owned(bytes)));
+        let data = Arc::new(FontData::from_owned(bytes));
+        fonts.font_data.insert("win_ui".to_owned(), data);
         fonts
             .families
             .entry(FontFamily::Proportional)
             .or_default()
-            .insert(0, "win_ui".to_owned());
+            .push("win_ui".to_owned());
     }
 
-    let mono_bytes = fs::read(r"C:\Windows\Fonts\CascadiaMono.ttf")
-        .or_else(|_| fs::read(r"C:\Windows\Fonts\consola.ttf"))
+    let mono_bytes = fs::read(fonts_dir.join("CascadiaMono.ttf"))
+        .or_else(|_| fs::read(fonts_dir.join("consola.ttf")))
         .ok();
+
     if let Some(bytes) = mono_bytes {
         fonts
             .font_data
@@ -168,10 +175,33 @@ pub fn install_windows_fonts(ctx: &egui::Context) {
             .families
             .entry(FontFamily::Monospace)
             .or_default()
-            .insert(0, "win_mono".to_owned());
+            .push("win_mono".to_owned());
+    } else if fonts.font_data.contains_key("win_ui") {
+        // Ensure monospace never panics if Cascadia Mono / Consolas are absent.
+        fonts
+            .families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .push("win_ui".to_owned());
     }
 
-    ctx.set_fonts(fonts);
+    // Add proportional as fallback for monospace glyphs (e.g. ellipsis, arrows, dashes).
+    if fonts.font_data.contains_key("win_ui")
+        && fonts
+            .families
+            .get(&FontFamily::Monospace)
+            .is_some_and(|list| !list.iter().any(|n| n == "win_ui"))
+    {
+        fonts
+            .families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .push("win_ui".to_owned());
+    }
+
+    if !fonts.font_data.is_empty() {
+        ctx.set_fonts(fonts);
+    }
 }
 
 pub fn apply_clean_visuals(ctx: &egui::Context, p: Palette, transparent_panels: bool) {
