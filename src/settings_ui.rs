@@ -431,7 +431,7 @@ pub fn render_settings_ui(
                                                                 ui.painter().circle_stroke(
                                                                     rect.center(),
                                                                     8.0,
-                                                                    Stroke::new(1.5, sp.text),
+                                                                    Stroke::new(1.5_f32, sp.text),
                                                                 );
                                                             }
                                                             if resp.on_hover_text(name).clicked() {

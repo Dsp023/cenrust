@@ -2,6 +2,7 @@ use crate::indexer::AppEntry;
 use arboard::Clipboard;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
+#[cfg(not(windows))]
 use std::time::Duration;
 
 const MAX_CLIPBOARD_ITEMS: usize = 25;
