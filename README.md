@@ -215,7 +215,7 @@ Releases are automated via `.github/workflows/release.yml`:
 2. Push a version tag (`v*`):
 
 ```powershell
-git tag -a v0.3.0 -m "Cenrust v0.3.0"
+git tag -a v0.2.5 -m "Cenrust v0.2.5"
 git push origin main --tags
 ```
 

@@ -1,6 +1,6 @@
 [package]
 name = "cenrust"
-version = "0.1.0"
+version = "0.2.5"
 edition = "2024"
 description = "Fast, lightweight pure-Rust Spotlight-style launcher for Windows 11"
 authors = ["Cenrust"]
