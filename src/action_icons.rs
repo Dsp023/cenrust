@@ -333,6 +333,122 @@ pub fn draw_action_icon(
                 painter.line_segment([tip, tip + Vec2::new(-s * 0.46, 0.0)], stroke);
                 painter.line_segment([tip, tip + Vec2::new(0.0, -s * 0.46)], stroke);
             }
+            "snap" => {
+                let win = Rect::from_center_size(c, Vec2::new(s * 1.50, s * 1.24));
+                painter.rect_stroke(win, CornerRadius::same(2), stroke, egui::StrokeKind::Middle);
+                painter.line_segment(
+                    [Pos2::new(c.x, win.top()), Pos2::new(c.x, win.bottom())],
+                    stroke,
+                );
+            }
+            "timer" => {
+                painter.circle_stroke(c + Vec2::new(0.0, s * 0.08), s * 0.72, stroke);
+                painter.line_segment(
+                    [
+                        c + Vec2::new(-s * 0.28, -s * 0.80),
+                        c + Vec2::new(s * 0.28, -s * 0.80),
+                    ],
+                    stroke,
+                );
+                painter.line_segment(
+                    [c + Vec2::new(0.0, s * 0.08), c + Vec2::new(0.0, -s * 0.34)],
+                    stroke,
+                );
+                painter.line_segment(
+                    [
+                        c + Vec2::new(0.0, s * 0.08),
+                        c + Vec2::new(s * 0.30, s * 0.26),
+                    ],
+                    stroke,
+                );
+            }
+            "emoji" => {
+                painter.circle_stroke(c, s * 0.78, stroke);
+                painter.circle_filled(c + Vec2::new(-s * 0.28, -s * 0.16), 1.3, color);
+                painter.circle_filled(c + Vec2::new(s * 0.28, -s * 0.16), 1.3, color);
+                draw_arc(
+                    painter,
+                    c + Vec2::new(0.0, s * 0.02),
+                    s * 0.42,
+                    0.4,
+                    2.74,
+                    stroke,
+                );
+            }
+            "storage" => {
+                let top = c + Vec2::new(-s * 0.72, -s * 0.42);
+                let b1 = Rect::from_min_size(top, Vec2::new(s * 1.44, s * 0.30));
+                let b2 = Rect::from_min_size(
+                    top + Vec2::new(0.0, s * 0.48),
+                    Vec2::new(s * 1.00, s * 0.30),
+                );
+                let b3 = Rect::from_min_size(
+                    top + Vec2::new(0.0, s * 0.96),
+                    Vec2::new(s * 0.62, s * 0.30),
+                );
+                for b in [b1, b2, b3] {
+                    painter.rect_stroke(b, CornerRadius::same(1), stroke, egui::StrokeKind::Middle);
+                }
+            }
+            "uninstall" => {
+                let box_r = Rect::from_center_size(c, Vec2::new(s * 1.36, s * 1.36));
+                painter.rect_stroke(
+                    box_r,
+                    CornerRadius::same(2),
+                    stroke,
+                    egui::StrokeKind::Middle,
+                );
+                painter.line_segment(
+                    [
+                        c + Vec2::new(-s * 0.34, -s * 0.34),
+                        c + Vec2::new(s * 0.34, s * 0.34),
+                    ],
+                    stroke,
+                );
+                painter.line_segment(
+                    [
+                        c + Vec2::new(s * 0.34, -s * 0.34),
+                        c + Vec2::new(-s * 0.34, s * 0.34),
+                    ],
+                    stroke,
+                );
+            }
+            "weather" => {
+                painter.circle_stroke(c + Vec2::new(s * 0.18, -s * 0.20), s * 0.38, stroke);
+                let base = Rect::from_center_size(
+                    c + Vec2::new(-s * 0.08, s * 0.26),
+                    Vec2::new(s * 1.24, s * 0.56),
+                );
+                painter.rect_stroke(
+                    base,
+                    CornerRadius::same(4),
+                    stroke,
+                    egui::StrokeKind::Middle,
+                );
+            }
+            "script" => {
+                painter.line_segment(
+                    [
+                        c + Vec2::new(-s * 0.64, -s * 0.44),
+                        c + Vec2::new(-s * 0.10, 0.0),
+                    ],
+                    stroke,
+                );
+                painter.line_segment(
+                    [
+                        c + Vec2::new(-s * 0.10, 0.0),
+                        c + Vec2::new(-s * 0.64, s * 0.44),
+                    ],
+                    stroke,
+                );
+                painter.line_segment(
+                    [
+                        c + Vec2::new(s * 0.08, s * 0.42),
+                        c + Vec2::new(s * 0.66, s * 0.42),
+                    ],
+                    stroke,
+                );
+            }
             _ => {
                 draw_doc_icon(painter, c, s, stroke);
             }

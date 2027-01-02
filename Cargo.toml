@@ -20,6 +20,10 @@ toml = "0.8"
 uuid = { version = "1", features = ["v4"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 raw-window-handle = "0.6"
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+
+[target.'cfg(unix)'.dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow", "x11"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [

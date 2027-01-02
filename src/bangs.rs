@@ -12,11 +12,20 @@ pub struct BangDef {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScriptDef {
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BangsConfig {
     pub bangs: BTreeMap<String, BangDef>,
     pub aliases: BTreeMap<String, String>,
     pub snippets: BTreeMap<String, String>,
+    pub scripts: BTreeMap<String, ScriptDef>,
     pub pinned: Vec<String>,
 }
 
@@ -55,6 +64,7 @@ impl Default for BangsConfig {
             bangs,
             aliases: BTreeMap::new(),
             snippets: BTreeMap::new(),
+            scripts: BTreeMap::new(),
             pinned: Vec::new(),
         }
     }
@@ -192,6 +202,90 @@ pub fn match_snippets(query_lower: &str, cfg: &BangsConfig) -> Vec<AppEntry> {
         .collect()
 }
 
+pub fn match_scripts(query_lower: &str, cfg: &BangsConfig) -> Vec<AppEntry> {
+    if query_lower.is_empty() {
+        return Vec::new();
+    }
+    cfg.scripts
+        .iter()
+        .filter(|(key, def)| {
+            key.to_lowercase().contains(query_lower)
+                || def.name.to_lowercase().contains(query_lower)
+        })
+        .map(|(key, def)| AppEntry {
+            id: format!("script:{key}"),
+            name: def.name.clone(),
+            subtitle: format!("Script · {}", def.command),
+            launch_target: key.clone(),
+            entry_type: "script".to_string(),
+            icon_png: None,
+        })
+        .collect()
+}
+
+/// Executes a configured script (`.ps1`, `.bat`, `.exe`, or command) and turns stdout lines
+/// into copyable `AppEntry` rows. Runs on a background thread when invoked from the UI.
+pub fn run_script_lines(script: &ScriptDef) -> Result<Vec<AppEntry>, String> {
+    use std::process::Command;
+
+    let cmd_lower = script.command.to_lowercase();
+    let mut proc = if cmd_lower.ends_with(".ps1") {
+        let mut c = Command::new("powershell.exe");
+        c.args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            &script.command,
+        ]);
+        c
+    } else if cmd_lower.ends_with(".bat") || cmd_lower.ends_with(".cmd") {
+        let mut c = Command::new("cmd.exe");
+        c.args(["/C", &script.command]);
+        c
+    } else {
+        Command::new(&script.command)
+    };
+    proc.args(&script.args);
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        proc.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let output = proc
+        .output()
+        .map_err(|e| format!("Failed to run script '{}': {e}", script.name))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "Script '{}' failed: {}",
+            script.name,
+            stderr.trim()
+        ));
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let rows: Vec<AppEntry> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(25)
+        .enumerate()
+        .map(|(i, line)| AppEntry {
+            id: format!("script_out:{}:{i}", script.name),
+            name: line.to_string(),
+            subtitle: format!("{} · Enter to copy", script.name),
+            launch_target: line.to_string(),
+            entry_type: "dev_copy".to_string(),
+            icon_png: None,
+        })
+        .collect();
+    Ok(rows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,5 +319,20 @@ mod tests {
         );
         let entry = match_bang("!g rust 2024", &cfg).expect("bang should match");
         assert_eq!(entry.launch_target, "https://example.com/?q=rust+2024");
+    }
+
+    #[test]
+    fn parses_script_extensions_from_toml() {
+        let raw = r#"
+[scripts.ip]
+name = "Show Local IP"
+command = "ipconfig.exe"
+args = ["/all"]
+"#;
+        let parsed: BangsConfig = toml::from_str(raw).expect("valid script config");
+        let hits = match_scripts("ip", &parsed);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].entry_type, "script");
+        assert_eq!(hits[0].name, "Show Local IP");
     }
 }

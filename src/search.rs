@@ -1,13 +1,20 @@
-use crate::bangs::{BangsConfig, match_aliases, match_bang, match_snippets, url_encode};
+use crate::bangs::{
+    BangsConfig, match_aliases, match_bang, match_scripts, match_snippets, url_encode,
+};
 use crate::clipboard_history::ClipboardHistory;
 use crate::dev_utils::match_dev_utilities;
+use crate::emoji::{search_emojis, strip_emoji_prefix};
 use crate::files::search_files_sync;
 use crate::indexer::AppEntry;
 use crate::port_killer::search_listening_ports;
 use crate::settings::{CenrustSettings, FileManager};
+use crate::storage::match_storage_command;
 use crate::system_actions::BUILTIN_ACTIONS;
+use crate::timers::match_timer_command;
+use crate::uninstaller::match_uninstall_command;
 use crate::usage::UsageTracker;
-use crate::window_switcher::list_open_windows;
+use crate::weather::match_weather_command;
+use crate::window_switcher::{list_open_windows, match_snap_commands};
 use fuzzy_matcher::FuzzyMatcher;
 use fuzzy_matcher::skim::SkimMatcherV2;
 use std::collections::HashSet;
@@ -282,7 +289,7 @@ pub fn strip_file_prefix(trimmed: &str) -> Option<&str> {
     None
 }
 
-fn strip_clipboard_prefix(trimmed: &str) -> Option<&str> {
+pub fn strip_clipboard_prefix(trimmed: &str) -> Option<&str> {
     let lower = trimmed.to_lowercase();
     if lower == "cb" {
         return Some("");
@@ -340,6 +347,45 @@ pub fn search_items(
     // Built-in dev/utility generators (uuid, now/ts, b64 <text>, hex/color)
     if let Some(dev_entries) = match_dev_utilities(trimmed) {
         return dev_entries.into_iter().map(Arc::new).collect();
+    }
+
+    // Window Snapping (`snap left/right/top/bottom/center/max`)
+    if let Some(snap_entries) = match_snap_commands(trimmed) {
+        return snap_entries.into_iter().map(Arc::new).collect();
+    }
+
+    // Background Timers (`timer 5m tea`)
+    if let Some(timer_entries) = match_timer_command(trimmed) {
+        return timer_entries.into_iter().map(Arc::new).collect();
+    }
+
+    // Emoji Picker (`emoji [query]` or `:<query>`)
+    if let Some(emoji_query) = strip_emoji_prefix(trimmed) {
+        return search_emojis(emoji_query, 24, matcher)
+            .into_iter()
+            .map(Arc::new)
+            .collect();
+    }
+
+    // Storage Explorer (`storage` / `storage <path>`)
+    if let Some(storage_entries) = match_storage_command(trimmed) {
+        return storage_entries.into_iter().map(Arc::new).collect();
+    }
+
+    // Windows Uninstaller (`uninstall` / `uninstall <app>`)
+    if let Some(uninstall_entries) = match_uninstall_command(trimmed, max_results) {
+        return uninstall_entries.into_iter().map(Arc::new).collect();
+    }
+
+    // Weather Forecast (`weather <city>`)
+    if let Some(weather_entries) = match_weather_command(trimmed) {
+        return weather_entries.into_iter().map(Arc::new).collect();
+    }
+
+    // Custom Script Extensions (`[scripts.<name>]` in config.toml)
+    let script_entries = match_scripts(&trimmed.to_lowercase(), bangs);
+    if !script_entries.is_empty() && bangs.scripts.contains_key(&trimmed.to_lowercase()) {
+        return script_entries.into_iter().map(Arc::new).collect();
     }
 
     // Open Window Switcher (`w` / `w <query>`)

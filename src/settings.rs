@@ -9,7 +9,7 @@ pub const DEFAULT_TOGGLE_HOTKEY: &str = "Alt+Space";
 pub const DEFAULT_CLIPBOARD_HOTKEY: &str = "Alt+V";
 pub const DEFAULT_MAX_RESULTS: usize = 8;
 pub const DEFAULT_WINDOW_WIDTH: f32 = 640.0;
-pub const DEFAULT_CORNER_RADIUS: u8 = 8;
+pub const DEFAULT_CORNER_RADIUS: u8 = 12;
 
 pub fn default_excluded_dirs() -> Vec<String> {
     vec![

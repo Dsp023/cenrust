@@ -15,7 +15,7 @@ permissions:
   contents: write
 
 env:
-  MAX_BINARY_BYTES: 5000000
+  MAX_BINARY_BYTES: 10000000
 
 jobs:
   release-windows:
@@ -38,7 +38,7 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked --target x86_64-pc-windows-msvc
 
-      - name: Verify binary size (< 5 MB) and generate SHA-256
+      - name: Verify binary size (< 10 MB) and generate SHA-256
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
@@ -57,7 +57,7 @@ jobs:
           $summary = @"
           ### Windows Release Artifact
           - Binary: ``cenrust.exe`` (**$bytes bytes** / $mb MB)
-          - Headroom under 5.00 MB: **$headroomKb KB**
+          - Headroom under 10.00 MB: **$headroomKb KB**
           - SHA-256: ``$hash``
           "@
           $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8

@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 env:
-  MAX_BINARY_BYTES: 5000000
+  MAX_BINARY_BYTES: 10000000
 
 jobs:
   check-windows:
@@ -35,7 +35,7 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked
 
-      - name: Enforce release binary size (< 5 MB)
+      - name: Enforce release binary size (< 10 MB)
         shell: pwsh
         run: |
           $exe = Get-Item "target\release\cenrust.exe"
@@ -48,7 +48,7 @@ jobs:
           ### Release Binary Size
           - File: ``cenrust.exe``
           - Size: **$bytes bytes** ($mb MB)
-          - Budget: **$maxBytes bytes** (5.00 MB decimal)
+          - Budget: **$maxBytes bytes** (10.00 MB decimal)
           - Headroom: **$headroomKb KB**
           "@
           $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8

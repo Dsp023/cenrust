@@ -166,10 +166,261 @@ pub fn convert_unit_or_color(trimmed: &str) -> Option<(String, String)> {
     Some((out, format!("{label} · Press Enter to copy")))
 }
 
+/// Evaluates natural-language percentage expressions such as:
+/// - `20% off 150` -> `120`
+/// - `15% of 800` -> `120`
+/// - `20% on 150` / `20% + 150` -> `180`
+/// - `150 + 20%` -> `180`
+/// - `150 - 20%` -> `120`
+pub fn eval_percentage_math(trimmed: &str) -> Option<(String, String)> {
+    let lower = trimmed.trim().to_lowercase();
+    let tokens: Vec<&str> = lower.split_whitespace().collect();
+    if tokens.len() != 3 {
+        return None;
+    }
+
+    if let Some(pct_s) = tokens[0].strip_suffix('%') {
+        let pct: f64 = pct_s.parse().ok()?;
+        let base: f64 = tokens[2].parse().ok()?;
+        if !pct.is_finite() || !base.is_finite() {
+            return None;
+        }
+        let delta = base * (pct / 100.0);
+        let (result, desc) = match tokens[1] {
+            "of" => (delta, format!("{}% of {}", fmt_num(pct), fmt_num(base))),
+            "off" => (
+                base - delta,
+                format!(
+                    "{}% off {} (-{})",
+                    fmt_num(pct),
+                    fmt_num(base),
+                    fmt_num(delta)
+                ),
+            ),
+            "on" | "plus" | "+" => (
+                base + delta,
+                format!(
+                    "{}% on {} (+{})",
+                    fmt_num(pct),
+                    fmt_num(base),
+                    fmt_num(delta)
+                ),
+            ),
+            _ => return None,
+        };
+        let out = fmt_num(result);
+        return Some((out, format!("{desc} · Press Enter to copy")));
+    }
+
+    if let Some(pct_s) = tokens[2].strip_suffix('%') {
+        let base: f64 = tokens[0].parse().ok()?;
+        let pct: f64 = pct_s.parse().ok()?;
+        if !pct.is_finite() || !base.is_finite() {
+            return None;
+        }
+        let delta = base * (pct / 100.0);
+        let (result, desc) = match tokens[1] {
+            "+" => (
+                base + delta,
+                format!(
+                    "{} + {}% (+{})",
+                    fmt_num(base),
+                    fmt_num(pct),
+                    fmt_num(delta)
+                ),
+            ),
+            "-" => (
+                base - delta,
+                format!(
+                    "{} - {}% (-{})",
+                    fmt_num(base),
+                    fmt_num(pct),
+                    fmt_num(delta)
+                ),
+            ),
+            _ => return None,
+        };
+        let out = fmt_num(result);
+        return Some((out, format!("{desc} · Press Enter to copy")));
+    }
+
+    None
+}
+
+fn tz_offset_minutes(code: &str) -> Option<(i32, &'static str)> {
+    match code.to_lowercase().as_str() {
+        "utc" | "gmt" | "z" => Some((0, "UTC")),
+        "wet" => Some((0, "WET")),
+        "bst" => Some((60, "BST")),
+        "cet" => Some((60, "CET")),
+        "cest" => Some((120, "CEST")),
+        "eet" => Some((120, "EET")),
+        "eest" => Some((180, "EEST")),
+        "msk" => Some((180, "MSK")),
+        "gst" => Some((240, "GST")),
+        "ist" => Some((330, "IST")),
+        "bst+" | "bdt" => Some((360, "BDT")),
+        "ict" | "wib" => Some((420, "ICT")),
+        "cst_cn" | "sgt" | "hkt" | "awst" | "pht" => Some((480, "SGT")),
+        "jst" | "kst" => Some((540, "JST")),
+        "aest" => Some((600, "AEST")),
+        "aedt" => Some((660, "AEDT")),
+        "nzst" => Some((720, "NZST")),
+        "nzdt" => Some((780, "NZDT")),
+        "est" => Some((-300, "EST")),
+        "edt" => Some((-240, "EDT")),
+        "cst" => Some((-360, "CST")),
+        "cdt" => Some((-300, "CDT")),
+        "mst" => Some((-420, "MST")),
+        "mdt" => Some((-360, "MDT")),
+        "pst" => Some((-480, "PST")),
+        "pdt" => Some((-420, "PDT")),
+        "akst" => Some((-540, "AKST")),
+        "hst" => Some((-600, "HST")),
+        "brt" => Some((-180, "BRT")),
+        _ => None,
+    }
+}
+
+fn parse_clock_time(raw: &str) -> Option<(i32, i32)> {
+    let lower = raw.trim().to_lowercase();
+    let (time_part, ampm) = if let Some(t) = lower.strip_suffix("am") {
+        (t.trim(), Some(false))
+    } else if let Some(t) = lower.strip_suffix("pm") {
+        (t.trim(), Some(true))
+    } else {
+        (lower.as_str(), None)
+    };
+
+    let (h_s, m_s) = if let Some(pair) = time_part.split_once(':') {
+        pair
+    } else {
+        (time_part, "0")
+    };
+
+    let mut hour: i32 = h_s.parse().ok()?;
+    let min: i32 = m_s.parse().ok()?;
+    if !(0..=59).contains(&min) {
+        return None;
+    }
+
+    match ampm {
+        Some(false) => {
+            if !(1..=12).contains(&hour) {
+                return None;
+            }
+            if hour == 12 {
+                hour = 0;
+            }
+        }
+        Some(true) => {
+            if !(1..=12).contains(&hour) {
+                return None;
+            }
+            if hour != 12 {
+                hour += 12;
+            }
+        }
+        None => {
+            if !(0..=23).contains(&hour) {
+                return None;
+            }
+        }
+    }
+
+    Some((hour, min))
+}
+
+fn format_12h(total_minutes: i32) -> String {
+    let hour24 = (total_minutes / 60).rem_euclid(24);
+    let min = total_minutes.rem_euclid(60);
+    let suffix = if hour24 >= 12 { "PM" } else { "AM" };
+    let hour12 = match hour24 % 12 {
+        0 => 12,
+        h => h,
+    };
+    format!("{hour12}:{min:02} {suffix}")
+}
+
+/// Evaluates offline timezone conversions such as `3pm pst in ist` or `10:30am utc to est`.
+pub fn eval_timezone_conversion(trimmed: &str) -> Option<(String, String)> {
+    let lower = trimmed.trim().to_lowercase();
+    let tokens: Vec<&str> = lower.split_whitespace().collect();
+    if tokens.len() != 4 && tokens.len() != 5 {
+        return None;
+    }
+
+    let (time_tok, from_tok, sep_tok, to_tok) = if tokens.len() == 4 {
+        (tokens[0], tokens[1], tokens[2], tokens[3])
+    } else {
+        // Support `3 pm pst in ist`
+        if tokens[1] != "am" && tokens[1] != "pm" {
+            return None;
+        }
+        (tokens[0], tokens[2], tokens[3], tokens[4])
+    };
+
+    if sep_tok != "in" && sep_tok != "to" {
+        return None;
+    }
+
+    let time_str = if tokens.len() == 5 {
+        format!("{time_tok}{}", tokens[1])
+    } else {
+        time_tok.to_string()
+    };
+
+    let (h, m) = parse_clock_time(&time_str)?;
+    let (from_off, from_name) = tz_offset_minutes(from_tok)?;
+    let (to_off, to_name) = tz_offset_minutes(to_tok)?;
+
+    let src_mins = h * 60 + m;
+    let utc_mins = src_mins - from_off;
+    let dst_mins = utc_mins + to_off;
+    let day_shift = dst_mins.div_euclid(1440);
+    let wrapped_dst = dst_mins.rem_euclid(1440);
+
+    let day_note = match day_shift {
+        0 => "",
+        1 => " (+1 day)",
+        -1 => " (-1 day)",
+        _ => "",
+    };
+
+    let result = format!("{}{day_note} {to_name}", format_12h(wrapped_dst));
+    let subtitle = format!(
+        "{} {from_name} -> {to_name} (offline) · Press Enter to copy",
+        format_12h(src_mins)
+    );
+    Some((result, subtitle))
+}
+
 /// Returns built-in dev/utility entries when the query matches `uuid`, `now`/`ts`, `b64 <text>`,
-/// `b64d <text>`, unit/color conversions, or `hex`/`color`.
+/// `b64d <text>`, percentage math, timezone conversion, unit/color conversions, or `hex`/`color`.
 pub fn match_dev_utilities(trimmed: &str) -> Option<Vec<AppEntry>> {
     let lower = trimmed.to_lowercase();
+
+    if let Some((result, subtitle)) = eval_percentage_math(trimmed) {
+        return Some(vec![AppEntry {
+            id: format!("dev:pct:{trimmed}"),
+            name: result.clone(),
+            subtitle,
+            launch_target: result,
+            entry_type: "dev_copy".to_string(),
+            icon_png: None,
+        }]);
+    }
+
+    if let Some((result, subtitle)) = eval_timezone_conversion(trimmed) {
+        return Some(vec![AppEntry {
+            id: format!("dev:tz:{trimmed}"),
+            name: result.clone(),
+            subtitle,
+            launch_target: result,
+            entry_type: "dev_copy".to_string(),
+            icon_png: None,
+        }]);
+    }
 
     if let Some((result, subtitle)) = convert_unit_or_color(trimmed) {
         return Some(vec![AppEntry {
@@ -398,5 +649,32 @@ mod tests {
         assert_eq!(convert_unit_or_color("2gb").unwrap().0, "2048 MB");
         assert_eq!(convert_unit_or_color("1024mb").unwrap().0, "1 GB");
         assert!(convert_unit_or_color("100 widgets").is_none());
+    }
+
+    #[test]
+    fn evaluates_percentage_math() {
+        assert_eq!(eval_percentage_math("20% off 150").unwrap().0, "120");
+        assert_eq!(eval_percentage_math("15% of 800").unwrap().0, "120");
+        assert_eq!(eval_percentage_math("20% on 150").unwrap().0, "180");
+        assert_eq!(eval_percentage_math("150 + 20%").unwrap().0, "180");
+        assert_eq!(eval_percentage_math("150 - 20%").unwrap().0, "120");
+        assert!(eval_percentage_math("hello world").is_none());
+    }
+
+    #[test]
+    fn converts_timezones_offline() {
+        assert_eq!(
+            eval_timezone_conversion("3pm pst in ist").unwrap().0,
+            "4:30 AM (+1 day) IST"
+        );
+        assert_eq!(
+            eval_timezone_conversion("10am utc in est").unwrap().0,
+            "5:00 AM EST"
+        );
+        assert_eq!(
+            eval_timezone_conversion("14:30 cet to jst").unwrap().0,
+            "10:30 PM JST"
+        );
+        assert!(eval_timezone_conversion("3pm xyz in ist").is_none());
     }
 }

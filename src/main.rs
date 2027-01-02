@@ -2,19 +2,27 @@
 
 mod action_icons;
 mod bangs;
+mod cli;
 mod clipboard_history;
 mod dev_utils;
 mod elevation;
+mod emoji;
 mod files;
 mod icons;
 mod indexer;
+mod mcp;
 mod port_killer;
 mod search;
 mod settings;
 mod settings_ui;
+mod storage;
 mod system_actions;
 mod theme;
+mod timers;
+mod uninstaller;
 mod usage;
+mod view_mode;
+mod weather;
 mod win_util;
 mod window_switcher;
 
@@ -53,16 +61,18 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use system_actions::execute_system_action;
 use theme::{Palette, apply_clean_visuals, install_windows_fonts, resolve_theme_palette};
+use timers::{TimerManager, format_duration, notify_timer_done};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{
     Icon as TrayIconImage, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
 };
 use usage::UsageTracker;
-use window_switcher::focus_window;
+use view_mode::{SPLIT_PANE_HEIGHT, ViewMode, draw_keycap_footer};
+use window_switcher::{focus_window, snap_foreground_window};
 
 const WINDOW_WIDTH: f32 = 640.0;
 const SEARCH_ROW_HEIGHT: f32 = 58.0; // 8px inset + 50px field
-const FOOTER_HEIGHT: f32 = 26.0;
+const FOOTER_HEIGHT: f32 = 34.0;
 const LIST_PAD_Y: f32 = 8.0;
 const TOAST_HEIGHT: f32 = 24.0;
 const EMPTY_HEADER_HEIGHT: f32 = 26.0;
@@ -88,6 +98,17 @@ enum AppEvent {
     FileSearchDone {
         seq: u64,
         results: Vec<Arc<AppEntry>>,
+    },
+    StorageScanDone {
+        seq: u64,
+        snapshot: storage::StorageSnapshot,
+    },
+    WeatherDone {
+        seq: u64,
+        result: Result<weather::WeatherForecast, String>,
+    },
+    ScriptDone {
+        result: Result<Vec<AppEntry>, String>,
     },
     ColorPicked(Option<String>),
 }
@@ -505,6 +526,15 @@ struct CenrustApp {
     toast: Option<(bool, String, Instant)>,
     last_height: f32,
     icon_textures: HashMap<String, TextureHandle>,
+    view_mode: ViewMode,
+    timers: TimerManager,
+    storage_scan_gen: Arc<AtomicU64>,
+    storage_snapshot: Option<storage::StorageSnapshot>,
+    storage_loading: bool,
+    weather_gen: Arc<AtomicU64>,
+    weather_forecast: Option<weather::WeatherForecast>,
+    weather_loading: bool,
+    weather_error: Option<String>,
 }
 
 impl CenrustApp {
@@ -528,7 +558,7 @@ impl CenrustApp {
     ) -> Self {
         let apps = Arc::new(RwLock::new(Vec::new()));
         let usage = UsageTracker::load();
-        let clipboard = ClipboardHistory::default();
+        let clipboard = ClipboardHistory::load();
         clipboard.set_paused(initial_settings.pause_clipboard_capture);
         clipboard.start_watcher();
         let bangs = load_or_create_bangs_config();
@@ -595,10 +625,60 @@ impl CenrustApp {
             toast: startup_warning.map(|msg| (true, msg, Instant::now() + Duration::from_secs(8))),
             last_height: 0.0,
             icon_textures: HashMap::new(),
+            view_mode: ViewMode::Search,
+            timers: TimerManager::default(),
+            storage_scan_gen: Arc::new(AtomicU64::new(0)),
+            storage_snapshot: None,
+            storage_loading: false,
+            weather_gen: Arc::new(AtomicU64::new(0)),
+            weather_forecast: None,
+            weather_loading: false,
+            weather_error: None,
         };
 
         this.refresh_search(false);
         this
+    }
+
+    fn start_weather_fetch(&mut self, city: String, ctx: &egui::Context) {
+        let seq = self
+            .weather_gen
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        self.view_mode = ViewMode::WeatherCard;
+        self.weather_forecast = None;
+        self.weather_error = None;
+        self.weather_loading = true;
+        let tx = self.tx.clone();
+        let repaint_ctx = ctx.clone();
+        let weather_gen = self.weather_gen.clone();
+        weather::spawn_weather_fetch(city, weather_gen, seq, move |done_seq, result| {
+            let _ = tx.send(AppEvent::WeatherDone {
+                seq: done_seq,
+                result,
+            });
+            repaint_ctx.request_repaint();
+        });
+    }
+
+    fn start_storage_scan(&mut self, root: std::path::PathBuf, ctx: &egui::Context) {
+        let seq = self
+            .storage_scan_gen
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        self.view_mode = ViewMode::StorageExplorer(root.clone());
+        self.storage_snapshot = None;
+        self.storage_loading = true;
+        let tx = self.tx.clone();
+        let repaint_ctx = ctx.clone();
+        let scan_gen = self.storage_scan_gen.clone();
+        storage::spawn_storage_scan(root, scan_gen, seq, move |done_seq, snapshot| {
+            let _ = tx.send(AppEvent::StorageScanDone {
+                seq: done_seq,
+                snapshot,
+            });
+            repaint_ctx.request_repaint();
+        });
     }
 
     fn set_toast(&mut self, is_err: bool, text: String, secs: u64) {
@@ -636,13 +716,38 @@ impl CenrustApp {
     }
 
     fn refresh_search(&mut self, preserve_selection: bool) {
+        let trimmed_q = self.query.trim();
+        if search::strip_clipboard_prefix(trimmed_q).is_some() {
+            self.view_mode = ViewMode::ClipboardSplit;
+        } else if emoji::strip_emoji_prefix(trimmed_q).is_some() {
+            self.view_mode = ViewMode::EmojiPicker;
+        } else if matches!(self.view_mode, ViewMode::StorageExplorer(_))
+            && trimmed_q.to_lowercase().starts_with("storage")
+        {
+            // Keep active StorageExplorer split-pane open while query stays on `storage`.
+        } else if matches!(self.view_mode, ViewMode::WeatherCard)
+            && trimmed_q.to_lowercase().starts_with("weather")
+        {
+            // Keep active WeatherCard split-pane open while query stays on `weather`.
+        } else if matches!(
+            self.view_mode,
+            ViewMode::ClipboardSplit
+                | ViewMode::EmojiPicker
+                | ViewMode::StorageExplorer(_)
+                | ViewMode::WeatherCard
+        ) {
+            self.view_mode = ViewMode::Search;
+            self.storage_loading = false;
+            self.weather_loading = false;
+        }
+
         let seq = self
             .file_search_gen
             .fetch_add(1, Ordering::Relaxed)
             .wrapping_add(1);
         self.file_search_started = None;
 
-        if let Some(file_query) = search::strip_file_prefix(self.query.trim())
+        if let Some(file_query) = search::strip_file_prefix(trimmed_q)
             && !file_query.is_empty()
         {
             let fq = file_query.to_string();
@@ -869,9 +974,13 @@ impl CenrustApp {
             Some(menu) => (menu.pos.y + MENU_HEIGHT + 12.0).max(MENU_HEIGHT + 24.0),
             None => 0.0,
         };
-        let target_h = (SEARCH_ROW_HEIGHT + list_h + toast_h + empty_h + footer_h)
-            .min(MAX_VISIBLE_HEIGHT)
-            .max(min_for_menu);
+        let target_h = if self.view_mode.is_split() {
+            SPLIT_PANE_HEIGHT
+        } else {
+            (SEARCH_ROW_HEIGHT + list_h + toast_h + empty_h + footer_h)
+                .min(MAX_VISIBLE_HEIGHT)
+                .max(min_for_menu)
+        };
         if (self.last_height - target_h).abs() > 0.5 {
             self.last_height = target_h;
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(win_w, target_h)));
@@ -880,7 +989,23 @@ impl CenrustApp {
 
     fn activate_entry(&mut self, entry: Arc<AppEntry>, ctx: &egui::Context, ctrl_pressed: bool) {
         match entry.entry_type.as_str() {
-            "calculator" | "clipboard" | "dev_copy" => {
+            "clipboard" => {
+                let text = self
+                    .clipboard
+                    .drain_queue_joined("\n")
+                    .unwrap_or_else(|| entry.launch_target.clone());
+                if text.is_empty() {
+                    return;
+                }
+                match write_clipboard_text(&text) {
+                    Ok(()) => {
+                        self.clipboard.record(text);
+                        self.hide_main(ctx);
+                    }
+                    Err(err) => self.set_toast(true, err, 4),
+                }
+            }
+            "calculator" | "dev_copy" | "emoji" => {
                 if entry.launch_target.is_empty() {
                     return;
                 }
@@ -890,6 +1015,78 @@ impl CenrustApp {
                         self.hide_main(ctx);
                     }
                     Err(err) => self.set_toast(true, err, 4),
+                }
+            }
+            "storage" => {
+                let target = if entry.launch_target.is_empty() {
+                    storage::default_storage_root()
+                } else {
+                    std::path::PathBuf::from(&entry.launch_target)
+                };
+                self.start_storage_scan(target, ctx);
+            }
+            "weather" => {
+                if entry.launch_target.is_empty() {
+                    return;
+                }
+                self.start_weather_fetch(entry.launch_target.clone(), ctx);
+            }
+            "script" => {
+                let Some(def) = self.bangs.scripts.get(&entry.launch_target).cloned() else {
+                    return;
+                };
+                let tx = self.tx.clone();
+                let repaint_ctx = ctx.clone();
+                self.set_toast(false, format!("Running script '{}'...", def.name), 3);
+                std::thread::spawn(move || {
+                    let result = bangs::run_script_lines(&def);
+                    let _ = tx.send(AppEvent::ScriptDone { result });
+                    repaint_ctx.request_repaint();
+                });
+            }
+            "uninstall" => {
+                if entry.launch_target.is_empty() {
+                    return;
+                }
+                if self.confirm_action_id.as_deref() != Some(entry.id.as_str()) {
+                    self.confirm_action_id = Some(entry.id.clone());
+                    let leftovers = uninstaller::find_leftover_folders(&entry.name);
+                    let note = if leftovers.is_empty() {
+                        "Press Enter again to uninstall".to_string()
+                    } else {
+                        format!(
+                            "Press Enter again to uninstall ({} leftover folder(s) found)",
+                            leftovers.len()
+                        )
+                    };
+                    self.set_toast(false, note, 5);
+                    return;
+                }
+                self.confirm_action_id = None;
+                match uninstaller::run_uninstaller(&entry.launch_target) {
+                    Ok(()) => self.hide_main(ctx),
+                    Err(err) => self.set_toast(true, err, 5),
+                }
+            }
+            "snap" => {
+                self.hide_main(ctx);
+                match snap_foreground_window(&entry.launch_target) {
+                    Ok(msg) => self.set_toast(false, msg, 3),
+                    Err(err) => self.set_toast(true, err, 4),
+                }
+            }
+            "timer" => {
+                let Some((secs_s, label)) = entry.launch_target.split_once('|') else {
+                    return;
+                };
+                if let Ok(secs) = secs_s.parse::<u64>() {
+                    let dur = Duration::from_secs(secs);
+                    self.timers.start(dur, label.to_string());
+                    self.set_toast(
+                        false,
+                        format!("Timer started: {} ({label})", format_duration(dur)),
+                        3,
+                    );
                 }
             }
             "color_picker" => {
@@ -1120,6 +1317,11 @@ impl CenrustApp {
     }
 
     fn drain_events(&mut self, ctx: &egui::Context) {
+        for finished in self.timers.drain_finished() {
+            notify_timer_done(&finished.label);
+            self.set_toast(false, format!("Timer done: {}", finished.label), 6);
+        }
+
         if let Some((_, _, expires)) = self.toast
             && Instant::now() >= expires
         {
@@ -1171,6 +1373,36 @@ impl CenrustApp {
                         self.apply_results(results, false);
                     }
                 }
+                AppEvent::StorageScanDone { seq, snapshot } => {
+                    if seq == self.storage_scan_gen.load(Ordering::Relaxed) {
+                        self.storage_loading = false;
+                        self.storage_snapshot = Some(snapshot);
+                    }
+                }
+                AppEvent::WeatherDone { seq, result } => {
+                    if seq == self.weather_gen.load(Ordering::Relaxed) {
+                        self.weather_loading = false;
+                        match result {
+                            Ok(forecast) => {
+                                self.weather_forecast = Some(forecast);
+                                self.weather_error = None;
+                            }
+                            Err(err) => {
+                                self.weather_forecast = None;
+                                self.weather_error = Some(err);
+                            }
+                        }
+                    }
+                }
+                AppEvent::ScriptDone { result } => match result {
+                    Ok(rows) if rows.is_empty() => {
+                        self.set_toast(false, "Script completed (no output)".to_string(), 3);
+                    }
+                    Ok(rows) => {
+                        self.apply_results(rows.into_iter().map(Arc::new).collect(), false);
+                    }
+                    Err(err) => self.set_toast(true, err, 5),
+                },
                 AppEvent::ColorPicked(Some(hex)) => {
                     let _ = write_clipboard_text(&hex);
                     self.clipboard.record(hex.clone());
@@ -1565,6 +1797,8 @@ impl eframe::App for CenrustApp {
             ctx.request_repaint_after(remaining.max(Duration::from_millis(16)));
         } else if self.file_search_started.is_some() {
             ctx.request_repaint_after(Duration::from_millis(40));
+        } else if let Some(next_timer) = self.timers.next_wake() {
+            ctx.request_repaint_after(next_timer.max(Duration::from_millis(200)));
         }
 
         if self.visible && self.settings.hide_on_blur && self.context_menu.is_none() {
@@ -1584,19 +1818,22 @@ impl eframe::App for CenrustApp {
         }
 
         if self.visible {
-            let (down, up, enter, ctrl_enter, escape, ctrl_k) = ctx.input_mut(|i| {
-                let ctrl = i.modifiers.ctrl || i.modifiers.command;
-                let ctrl_k = i.consume_key(egui::Modifiers::CTRL, Key::K)
-                    || i.consume_key(egui::Modifiers::COMMAND, Key::K);
-                (
-                    i.key_pressed(Key::ArrowDown) || (ctrl && i.key_pressed(Key::N)),
-                    i.key_pressed(Key::ArrowUp) || (ctrl && i.key_pressed(Key::P)),
-                    i.key_pressed(Key::Enter) && !ctrl,
-                    i.key_pressed(Key::Enter) && ctrl,
-                    i.key_pressed(Key::Escape),
-                    ctrl_k,
-                )
-            });
+            let (down, up, enter, ctrl_enter, ctrl_shift_enter, escape, ctrl_k) =
+                ctx.input_mut(|i| {
+                    let ctrl = i.modifiers.ctrl || i.modifiers.command;
+                    let shift = i.modifiers.shift;
+                    let ctrl_k = i.consume_key(egui::Modifiers::CTRL, Key::K)
+                        || i.consume_key(egui::Modifiers::COMMAND, Key::K);
+                    (
+                        i.key_pressed(Key::ArrowDown) || (ctrl && i.key_pressed(Key::N)),
+                        i.key_pressed(Key::ArrowUp) || (ctrl && i.key_pressed(Key::P)),
+                        i.key_pressed(Key::Enter) && !ctrl,
+                        i.key_pressed(Key::Enter) && ctrl && !shift,
+                        i.key_pressed(Key::Enter) && ctrl && shift,
+                        i.key_pressed(Key::Escape),
+                        ctrl_k,
+                    )
+                });
 
             if ctrl_k {
                 if self.context_menu.is_some() {
@@ -1653,6 +1890,18 @@ impl eframe::App for CenrustApp {
                 self.selected_index =
                     (self.selected_index + self.results.len() - 1) % self.results.len();
                 self.scroll_to_selected = true;
+            } else if ctrl_shift_enter {
+                if self.view_mode == ViewMode::ClipboardSplit
+                    && let Some(entry) = self.results.get(self.selected_index)
+                    && !entry.launch_target.is_empty()
+                {
+                    let count = self.clipboard.queue_toggle(entry.launch_target.clone());
+                    self.set_toast(
+                        false,
+                        format!("Clipboard queue: {count} item(s) · Enter to copy joined"),
+                        4,
+                    );
+                }
             } else if ctrl_enter {
                 self.activate_selected(ctx, true);
             } else if enter {
@@ -1787,20 +2036,152 @@ impl eframe::App for CenrustApp {
                     cursor_y += EMPTY_HEADER_HEIGHT;
                 }
 
-                // Result rows (44px tall, 8px side inset, 6px radius)
-                if !self.results.is_empty() {
+                // Result rows (44px tall, 8px side inset, 8px selection pill) + optional 40/60 split pane
+                if !self.results.is_empty() || self.view_mode.is_split() {
                     let footer_h = if self.settings.show_footer_hints {
                         FOOTER_HEIGHT
                     } else {
                         0.0
                     };
+                    let content_top = cursor_y + LIST_PAD_Y;
+                    let content_bottom = full_rect.bottom() - LIST_PAD_Y - footer_h;
+                    let is_split = self.view_mode.is_split();
+                    let right_w = if is_split {
+                        self.view_mode.right_pane_width(full_rect.width() - 16.0)
+                    } else {
+                        0.0
+                    };
+                    let list_right = if is_split {
+                        (full_rect.right() - 8.0 - right_w - 1.0).max(full_rect.left() + 180.0)
+                    } else {
+                        full_rect.right() - 8.0
+                    };
                     let list_rect = Rect::from_min_max(
-                        Pos2::new(full_rect.left() + 8.0, cursor_y + LIST_PAD_Y),
-                        Pos2::new(
-                            full_rect.right() - 8.0,
-                            full_rect.bottom() - LIST_PAD_Y - footer_h,
-                        ),
+                        Pos2::new(full_rect.left() + 8.0, content_top),
+                        Pos2::new(list_right, content_bottom),
                     );
+
+                    if is_split {
+                        let divider_x = list_right + 0.5;
+                        painter.line_segment(
+                            [
+                                Pos2::new(divider_x, content_top),
+                                Pos2::new(divider_x, content_bottom),
+                            ],
+                            Stroke::new(1.0_f32, p.line),
+                        );
+                        let detail_rect = Rect::from_min_max(
+                            Pos2::new(list_right + 1.0, content_top),
+                            Pos2::new(full_rect.right() - 8.0, content_bottom),
+                        );
+                        let mut drill_storage_target: Option<std::path::PathBuf> = None;
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(detail_rect), |ui| {
+                            ui.add_space(10.0);
+                            egui::Frame::new()
+                                .inner_margin(Margin::symmetric(14, 4))
+                                .show(ui, |ui| {
+                                    if matches!(self.view_mode, ViewMode::StorageExplorer(_)) {
+                                        drill_storage_target = storage::render_storage_detail_pane(
+                                            ui,
+                                            self.storage_snapshot.as_ref(),
+                                            self.storage_loading,
+                                            p,
+                                        );
+                                    } else if self.view_mode == ViewMode::WeatherCard {
+                                        weather::render_weather_card(
+                                            ui,
+                                            self.weather_forecast.as_ref(),
+                                            self.weather_loading,
+                                            self.weather_error.as_deref(),
+                                            p,
+                                        );
+                                    } else if let Some(entry) =
+                                        self.results.get(self.selected_index)
+                                    {
+                                        match self.view_mode {
+                                            ViewMode::ClipboardSplit => {
+                                                let queued = self.clipboard.queue_len();
+                                                let heading = if queued > 0 {
+                                                    format!("CLIPBOARD PREVIEW · {queued} QUEUED")
+                                                } else {
+                                                    "CLIPBOARD PREVIEW".to_string()
+                                                };
+                                                ui.label(
+                                                    RichText::new(heading)
+                                                        .size(11.0)
+                                                        .color(p.section_header),
+                                                );
+                                                ui.add_space(6.0);
+                                                ui.label(
+                                                    RichText::new(&entry.subtitle)
+                                                        .size(11.5)
+                                                        .color(p.text_muted),
+                                                );
+                                                ui.add_space(8.0);
+                                                egui::ScrollArea::vertical().show(ui, |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&entry.launch_target)
+                                                                .monospace()
+                                                                .size(12.5)
+                                                                .color(p.text_primary),
+                                                        )
+                                                        .wrap(),
+                                                    );
+                                                });
+                                            }
+                                            ViewMode::EmojiPicker => {
+                                                ui.vertical_centered(|ui| {
+                                                    ui.add_space(48.0);
+                                                    ui.label(
+                                                        RichText::new(&entry.launch_target)
+                                                            .size(72.0),
+                                                    );
+                                                    ui.add_space(16.0);
+                                                    let clean_name = entry
+                                                        .name
+                                                        .trim_start_matches(&entry.launch_target)
+                                                        .trim();
+                                                    ui.label(
+                                                        RichText::new(clean_name)
+                                                            .size(16.0)
+                                                            .color(p.text_primary),
+                                                    );
+                                                    ui.add_space(6.0);
+                                                    ui.label(
+                                                        RichText::new(&entry.subtitle)
+                                                            .size(12.0)
+                                                            .color(p.text_muted),
+                                                    );
+                                                });
+                                            }
+                                            _ => {
+                                                ui.label(
+                                                    RichText::new(&entry.name)
+                                                        .size(15.0)
+                                                        .color(p.text_primary),
+                                                );
+                                                ui.add_space(6.0);
+                                                ui.label(
+                                                    RichText::new(&entry.subtitle)
+                                                        .size(12.0)
+                                                        .color(p.text_muted),
+                                                );
+                                            }
+                                        }
+                                    } else {
+                                        ui.label(
+                                            RichText::new("Select an item to preview")
+                                                .size(12.5)
+                                                .color(p.text_muted),
+                                        );
+                                    }
+                                });
+                        });
+                        if let Some(target) = drill_storage_target {
+                            self.start_storage_scan(target, ctx);
+                        }
+                    }
 
                     let mut clicked_index: Option<usize> = None;
                     let mut right_clicked: Option<(usize, Pos2)> = None;
@@ -1841,7 +2222,7 @@ impl eframe::App for CenrustApp {
                                             Align2::LEFT_CENTER,
                                             label,
                                             FontId::proportional(12.0),
-                                            p.text_muted,
+                                            p.section_header,
                                         );
                                         header_cursor += 1;
                                     }
@@ -1875,26 +2256,39 @@ impl eframe::App for CenrustApp {
 
                                     let rp = ui.painter();
                                     if is_selected {
+                                        let pill_cr = CornerRadius::same(8);
                                         if is_confirming {
                                             rp.rect_filled(
                                                 row_rect,
-                                                CornerRadius::same(6),
+                                                pill_cr,
                                                 Color32::from_rgba_unmultiplied(239, 68, 68, 46),
                                             );
+                                            rp.rect_stroke(
+                                                row_rect,
+                                                pill_cr,
+                                                Stroke::new(1.0_f32, p.danger),
+                                                egui::StrokeKind::Inside,
+                                            );
                                         } else {
-                                            rp.rect_filled(row_rect, CornerRadius::same(6), p.sel);
+                                            rp.rect_filled(row_rect, pill_cr, p.sel);
+                                            rp.rect_stroke(
+                                                row_rect,
+                                                pill_cr,
+                                                Stroke::new(1.0_f32, p.sel_border),
+                                                egui::StrokeKind::Inside,
+                                            );
                                         }
                                     }
 
-                                    // 20×20 icon slot centered at left + 24
+                                    // 24×24 icon slot centered at left + 22
                                     let icon_center =
-                                        Pos2::new(row_rect.left() + 24.0, row_rect.center().y);
+                                        Pos2::new(row_rect.left() + 22.0, row_rect.center().y);
                                     if let Some(tex) =
                                         get_or_upload_texture_in_map(icon_textures, ctx, entry)
                                     {
                                         rp.image(
                                             tex.id(),
-                                            Rect::from_center_size(icon_center, Vec2::splat(20.0)),
+                                            Rect::from_center_size(icon_center, Vec2::splat(24.0)),
                                             Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                                             Color32::WHITE,
                                         );
@@ -1902,7 +2296,7 @@ impl eframe::App for CenrustApp {
                                         draw_action_icon(
                                             rp,
                                             icon_center,
-                                            18.0,
+                                            20.0,
                                             entry,
                                             if is_confirming {
                                                 p.danger
@@ -1923,20 +2317,17 @@ impl eframe::App for CenrustApp {
                                     } else {
                                         entry.name.clone()
                                     };
-                                    let is_file_row = entry.entry_type == "file"
-                                        && !is_confirming
-                                        && entry.id != "file:placeholder"
-                                        && !entry.subtitle.is_empty();
                                     let title_font = if entry.entry_type == "calculator"
                                         || entry.entry_type == "dev_copy"
                                     {
-                                        FontId::monospace(15.0)
-                                    } else if is_file_row {
-                                        FontId::proportional(14.0)
+                                        FontId::monospace(14.5)
                                     } else {
-                                        FontId::proportional(15.0)
+                                        FontId::proportional(14.5)
                                     };
-                                    let hint_w = if is_selected && !is_confirming && show_row_badges
+                                    let hint_w = if is_selected
+                                        && !is_confirming
+                                        && show_row_badges
+                                        && !is_split
                                     {
                                         let hit_rect = Rect::from_min_max(
                                             Pos2::new(row_rect.right() - 56.0, row_rect.top()),
@@ -1954,24 +2345,41 @@ impl eframe::App for CenrustApp {
                                                 clicked_index = None;
                                             }
                                         }
-                                        let r = rp.text(
-                                            Pos2::new(row_rect.right() - 14.0, row_rect.center().y),
-                                            Align2::RIGHT_CENTER,
-                                            "Ctrl K",
-                                            FontId::proportional(11.5),
-                                            if hint_hovered {
-                                                p.text_primary
-                                            } else {
-                                                p.text_muted
-                                            },
-                                        );
-                                        r.width() + 12.0
+                                        let type_label = match entry.entry_type.as_str() {
+                                            "app" => "Application",
+                                            "file" => "File",
+                                            "window" => "Window",
+                                            "clipboard" => "Clipboard",
+                                            "timer" => "Timer",
+                                            "snap" => "Window",
+                                            "emoji" => "Emoji",
+                                            _ => "",
+                                        };
+                                        if !type_label.is_empty() {
+                                            let r = rp.text(
+                                                Pos2::new(
+                                                    row_rect.right() - 12.0,
+                                                    row_rect.center().y,
+                                                ),
+                                                Align2::RIGHT_CENTER,
+                                                type_label,
+                                                FontId::proportional(11.5),
+                                                if hint_hovered {
+                                                    p.text_primary
+                                                } else {
+                                                    p.text_muted
+                                                },
+                                            );
+                                            r.width() + 14.0
+                                        } else {
+                                            0.0
+                                        }
                                     } else {
                                         0.0
                                     };
-                                    let max_w = ((row_rect.right() - 14.0 - hint_w)
-                                        - (row_rect.left() + 48.0))
-                                        .max(40.0);
+                                    let text_left = row_rect.left() + 44.0;
+                                    let max_w =
+                                        ((row_rect.right() - 12.0 - hint_w) - text_left).max(40.0);
                                     let base_col = if is_confirming {
                                         p.danger
                                     } else {
@@ -1992,33 +2400,37 @@ impl eframe::App for CenrustApp {
                                         max_w,
                                     );
                                     let galley = rp.layout_job(job);
-                                    if is_file_row {
-                                        let text_pos =
-                                            Pos2::new(row_rect.left() + 48.0, row_rect.top() + 5.0);
-                                        rp.galley(text_pos, galley, base_col);
-                                        let sub_font = FontId::proportional(11.5);
-                                        let sub = truncate_middle(
+                                    let title_w = galley.size().x;
+                                    let text_pos = Pos2::new(
+                                        text_left,
+                                        row_rect.center().y - galley.size().y * 0.5,
+                                    );
+                                    rp.galley(text_pos, galley, base_col);
+
+                                    // Inline muted subtitle to the right of title (uniform compact height)
+                                    let rem_w = (max_w - title_w - 10.0).max(0.0);
+                                    if !is_split
+                                        && !is_confirming
+                                        && rem_w > 60.0
+                                        && !entry.subtitle.is_empty()
+                                    {
+                                        let sub_font = FontId::proportional(12.0);
+                                        let sub_text = truncate_middle(
                                             rp,
                                             &entry.subtitle,
                                             sub_font.clone(),
-                                            max_w,
+                                            rem_w,
                                         );
                                         rp.text(
                                             Pos2::new(
-                                                row_rect.left() + 48.0,
-                                                row_rect.bottom() - 5.5,
+                                                text_left + title_w + 10.0,
+                                                row_rect.center().y,
                                             ),
-                                            Align2::LEFT_BOTTOM,
-                                            sub,
+                                            Align2::LEFT_CENTER,
+                                            sub_text,
                                             sub_font,
                                             p.text_muted,
                                         );
-                                    } else {
-                                        let text_pos = Pos2::new(
-                                            row_rect.left() + 48.0,
-                                            row_rect.center().y - galley.size().y * 0.5,
-                                        );
-                                        rp.galley(text_pos, galley, base_col);
                                     }
                                 }
                                 self.selected_index = selected_index;
@@ -2058,26 +2470,40 @@ impl eframe::App for CenrustApp {
 
         if self.settings.show_footer_hints {
             let footer_top = full_rect_capture.bottom() - FOOTER_HEIGHT;
+            let footer_rect = Rect::from_min_max(
+                Pos2::new(full_rect_capture.left(), footer_top),
+                full_rect_capture.max,
+            );
             let painter = ctx.layer_painter(egui::LayerId::new(
                 egui::Order::Middle,
                 Id::new("cenrust-footer-hints"),
             ));
-            painter.line_segment(
-                [
-                    Pos2::new(full_rect_capture.left() + 8.0, footer_top),
-                    Pos2::new(full_rect_capture.right() - 8.0, footer_top),
-                ],
-                Stroke::new(1.0_f32, p.line),
-            );
-            painter.text(
-                Pos2::new(
-                    full_rect_capture.left() + 14.0,
-                    footer_top + FOOTER_HEIGHT * 0.5,
-                ),
-                Align2::LEFT_CENTER,
-                "↵ Launch  ·  Right-click Options  ·  Esc Hide",
-                FontId::proportional(11.0),
-                p.text_muted,
+            let queued_cb = if self.view_mode == ViewMode::ClipboardSplit {
+                self.clipboard.queue_len()
+            } else {
+                0
+            };
+            let left_status_text = if queued_cb > 0 {
+                Some(format!("{queued_cb} queued · Ctrl+Shift+Enter"))
+            } else {
+                self.timers
+                    .active()
+                    .first()
+                    .map(|t| format!("{} · {}", t.label, format_duration(t.remaining())))
+            };
+            let primary_label = match self.view_mode {
+                ViewMode::ClipboardSplit if queued_cb > 0 => "Copy Joined",
+                ViewMode::ClipboardSplit | ViewMode::EmojiPicker => "Copy",
+                ViewMode::StorageExplorer(_) => "Scan",
+                _ => "Open",
+            };
+            draw_keycap_footer(
+                &painter,
+                footer_rect,
+                p,
+                primary_label,
+                left_status_text.as_deref(),
+                true,
             );
         }
 
@@ -2259,6 +2685,11 @@ fn load_embedded_icon() -> Option<(Vec<u8>, u32, u32)> {
 }
 
 fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = cli::maybe_run_cli(&args) {
+        std::process::exit(code);
+    }
+
     let (_instance_guard, show_event_raw) = match win_native::acquire_single_instance() {
         Some(pair) => pair,
         None => return Ok(()),
