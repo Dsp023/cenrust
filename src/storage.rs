@@ -125,7 +125,7 @@ pub fn scan_directory_sizes(
         }
     }
 
-    entries.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+    entries.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
     let total_bytes = entries
         .iter()
         .fold(0u64, |acc, e| acc.saturating_add(e.size_bytes));

@@ -6,7 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_CLIPBOARD_ITEMS: usize = 50;
 const MAX_PREVIEW_CHARS: usize = 72;
@@ -264,6 +264,7 @@ impl ClipboardHistory {
 
     #[cfg(not(windows))]
     pub fn start_watcher(&self) {
+        use std::time::Duration;
         let history = self.clone();
         std::thread::spawn(move || {
             let mut clipboard = Clipboard::new().ok();
@@ -335,10 +336,7 @@ fn clipboard_is_excluded() -> bool {
     // SAFETY: static wide string literal is valid for the duration of the call.
     let exclude_fmt =
         unsafe { RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")) };
-    if exclude_fmt != 0 && unsafe { IsClipboardFormatAvailable(exclude_fmt) }.is_ok() {
-        return true;
-    }
-    false
+    exclude_fmt != 0 && unsafe { IsClipboardFormatAvailable(exclude_fmt) }.is_ok()
 }
 
 #[cfg(windows)]
